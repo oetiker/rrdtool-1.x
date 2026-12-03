@@ -87,6 +87,45 @@ int main(void)
             close(pair[1]);
         }
     }
+    /* Requests that fail after the file name was resolved: each gets an
+     * error reply, and the one for an unknown column names the file. That
+     * reply used to be built after the file name was freed, and the other
+     * errors leaked it (run under valgrind to see). */
+    static const char *const bad[] = {
+        " AVERAGE 900000000 900000180 nosuch",  /* unknown column */
+        " AVERAGE never",                       /* bad start */
+        " AVERAGE 900000000 never",             /* bad end */
+        " AVERAGE 900000180 900000000",         /* start after end */
+    };
+    for (int binary = 0; binary < 2; binary++) {
+        for (size_t k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+            listen_socket_t sock = {0};
+            char command[sizeof(path) + 64];
+            char reply[sizeof(path) + 256];
+            int pair[2];
+            ssize_t got;
+            if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0)
+                return 1;
+            sock.fd = pair[0];
+            snprintf(command, sizeof(command), "%s%s", path, bad[k]);
+            if (binary)
+                handle_request_fetchbin(NULL, &sock, 0, command, strlen(command) + 1);
+            else
+                handle_request_fetch(NULL, &sock, 0, command, strlen(command) + 1);
+            got = recv(pair[1], reply, sizeof(reply) - 1, MSG_DONTWAIT);
+            reply[got > 0 ? got : 0] = 0;
+            if (strncmp(reply, "-1 ", 3) != 0
+                || (k == 0 && strstr(reply, strrchr(path, '/') + 1) == NULL)) {
+                fprintf(stderr, "FETCH%s%s: reply `%s'\n",
+                        binary ? "BIN" : "", bad[k], reply);
+                return 1;
+            }
+            wbuf_free(&sock);
+            close(pair[0]);
+            close(pair[1]);
+        }
+    }
+
     g_tree_destroy(cache_tree);
     unlink(path);
     return injected[0] == 0 || injected[1] == 0;
