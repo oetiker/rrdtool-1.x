@@ -495,6 +495,23 @@ in seconds, C<ret_ds_num> the number of data sources in the RRD, C<ret_ds_names>
 the names of the data sources, and a pointer to an rrd_value_t object to shlep the
 data.
 
+=item B<rrd_client_fetch_r2(rrd_client_t *client, const char *filename, const char *cf, time_t *ret_start, time_t *ret_end, unsigned long *ret_step, unsigned long req_ds_cnt, const char *const *req_ds_names, unsigned long *ret_ds_num, char ***ret_ds_names, rrd_value_t **ret_data)>
+
+=item B<rrdc_fetch_r2(const char *filename, const char *cf, time_t *ret_start, time_t *ret_end, unsigned long *ret_step, unsigned long req_ds_cnt, const char *const *req_ds_names, unsigned long *ret_ds_num, char ***ret_ds_names, rrd_value_t **ret_data)>
+
+Like B<rrd_client_fetch> and B<rrdc_fetch>, with two hints for the daemon.
+On the way in, C<*ret_step> is the resolution wanted in seconds (0 for no
+preference), as for B<rrd_fetch_r>; the daemon then reads the RRA that suits
+it best. C<req_ds_names> lists the C<req_ds_cnt> data sources wanted (0 or
+C<NULL> for all of them). The reply is read in binary where the daemon
+offers B<FETCHBIN>.
+
+Both are hints: a daemon that does not support them returns all data sources,
+or the finest resolution, so look up the data sources you need in
+C<*ret_ds_names> and be ready for a smaller C<*ret_step> than you asked for.
+Whatever part of the request a daemon refuses (B<FETCHBIN>, the step, the
+data sources) is left out on that connection from then on.
+
 =item B<rrd_client_tune(rrd_client_t *client, const char *filename, int argc, const char **argv)>
 
 =item B<rrdc_tune(const char *filename, int argc, const char **argv)>

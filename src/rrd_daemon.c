@@ -2198,7 +2198,26 @@ static int handle_request_fetch_parse(
         parsed->end_tm = t;
     }
 
+    /* An optional "step=<seconds>" right after start and end asks for that
+     * resolution, as 'rrdtool fetch -r' does; without it, -1 lets
+     * rrd_fetch_r() use the finest RRA. A DS name cannot contain '=', so
+     * an older daemon rejects it as an unknown column ("field step=...
+     * not found"), and rrd_client_fetch_r2() then retries without it. */
     parsed->step = -1;
+    if (buffer_size > 0 && strncmp(buffer, "step=", 5) == 0) {
+        char     *field = buffer;
+        unsigned long value = 0;
+
+        if (buffer_get_field(&buffer, &buffer_size, &field) != 0
+            || rrd_scaled_duration(field + 5, 1, &value) != NULL
+            || value > LONG_MAX) {
+            send_response(sock, RESP_ERR, "Invalid step option `%s'\n",
+                          field);
+            free(parsed->file);
+            return -1;
+        }
+        parsed->step = value;
+    }
     parsed->ds_cnt = 0;
     parsed->ds_namv = NULL;
     parsed->data = NULL;
@@ -3303,14 +3322,19 @@ static command_t list_of_commands[] = { /* {{{ */
      "FETCH",
      handle_request_fetch,
      CMD_CONTEXT_CLIENT,
-     "FETCH <file> <CF> [<start> [<end>] [<column>...]]\n",
-     "The 'FETCH' can be used by the client to retrieve values from an RRD file.\n"},
+     "FETCH <file> <CF> [<start> [<end>] [step=<seconds>] [<column>...]]\n",
+     "The 'FETCH' can be used by the client to retrieve values from an RRD file.\n"
+     "step=<seconds> asks for that resolution, as 'rrdtool fetch -r' does;\n"
+     "without it the finest RRA covering the range is used. The columns, if\n"
+     "given, limit the reply to those data sources, in that order.\n"},
     {
      "FETCHBIN",
      handle_request_fetchbin,
      CMD_CONTEXT_CLIENT,
-     "FETCHBIN <file> <CF> [<start> [<end>] [<column>...]]\n",
-     "The 'FETCHBIN' can be used by the client to retrieve values from an RRD file.\n"},
+     "FETCHBIN <file> <CF> [<start> [<end>] [step=<seconds>] [<column>...]]\n",
+     "The 'FETCHBIN' can be used by the client to retrieve values from an RRD file.\n"
+     "It takes the same arguments as FETCH and returns each column as one\n"
+     "block of native doubles instead of text.\n"},
     {
      "INFO",
      handle_request_info,

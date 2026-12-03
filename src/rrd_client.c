@@ -83,9 +83,12 @@ struct rrd_client {
     char      _inbuf[RRD_CMD_MAX];
     char     *inbuf;
     size_t    inbuf_used;
+
+    /* FETCH_NO_* bits: what the daemon on this connection has refused */
+    int       fetch_fallback;
 };
 
-static rrd_client_t default_client = { -1, NULL, {0}, NULL, 0 };
+static rrd_client_t default_client = { -1, NULL, {0}, NULL, 0, 0 };
 
 static mutex_t lock = MUTEX_INITIALIZER;
 
@@ -370,6 +373,8 @@ static void close_socket(
     client->sd = -1;
     client->inbuf = NULL;
     client->inbuf_used = 0;
+    /* a new connection may reach a different daemon version */
+    client->fetch_fallback = 0;
 }
 
 static void close_connection(
@@ -2077,10 +2082,262 @@ int rrdc_create_r2(
     return status;
 }                       /* }}} int rrdc_create_r2 */
 
-int rrd_client_fetch(
+/* Bits of rrd_client_t.fetch_fallback: the parts of a fetch request that
+ * the daemon has refused, left out on that connection from then on. */
+#define FETCH_NO_BIN   0x01     /* use FETCH instead of FETCHBIN */
+#define FETCH_NO_COLS  0x02     /* do not send column names */
+#define FETCH_NO_STEP  0x04     /* do not send step= */
+
+/* The FETCH_NO_* bits that get around the daemon's error message msg, or 0
+ * if leaving something out would not help. */
+static int fetch_error_fallback(
+    const char *msg)
+{                       /* {{{ */
+    /* no FETCHBIN: an older daemon, whose FETCH may not take columns */
+    if (strncmp(msg, "Unknown command", 15) == 0)
+        return (FETCH_NO_BIN | FETCH_NO_COLS | FETCH_NO_STEP);
+    /* rrdcached -P: this socket may not use FETCHBIN */
+    if (strcmp(msg, "Permission denied.") == 0)
+        return (FETCH_NO_BIN);
+    /* step= taken as a column name: no DS name contains '=' */
+    if (strncmp(msg, "field step=", 11) == 0)
+        return (FETCH_NO_STEP);
+    return (0);
+}                       /* }}} int fetch_error_fallback */
+
+/* Read exactly n bytes, first from what recvline() has buffered, then from
+ * the socket. Returns 0, or -1 on EOF or error. */
+static int recvbytes(
     rrd_client_t *client,
+    char *dst,
+    size_t n)
+{                       /* {{{ */
+    while (n > 0) {
+        ssize_t   got;
+
+        if ((client->inbuf != NULL) && (client->inbuf_used > 0)) {
+            size_t    len = client->inbuf_used;
+
+            if (len > n)
+                len = n;
+            memcpy(dst, client->inbuf, len);
+            client->inbuf += len;
+            client->inbuf_used -= len;
+            dst += len;
+            n -= len;
+            continue;
+        }
+        if (n >= RRD_CMD_MAX) {
+            /* large blocks go straight into dst, no extra copy */
+            got = recv(client->sd, dst, n, 0);
+            if (got > 0) {
+                dst += got;
+                n -= (size_t) got;
+            }
+        } else {
+            /* refill the buffer, so that the rest of a block, its newline
+             * and the next header line come in with one call */
+            client->inbuf = client->_inbuf;
+            got = recv(client->sd, client->inbuf, RRD_CMD_MAX, 0);
+            client->inbuf_used = got > 0 ? (size_t) got : 0;
+        }
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0)
+            return (-1);
+    }
+    return (0);
+}                       /* }}} int recvbytes */
+
+#ifdef WORDS_BIGENDIAN
+#define NATIVE_BYTE_ORDER "BIG"
+#else
+#define NATIVE_BYTE_ORDER "LITTLE"
+#endif
+
+static void swap_double(
+    double *v)
+{                       /* {{{ */
+    unsigned char *b = (unsigned char *) v;
+    size_t    k;
+
+    for (k = 0; k < sizeof(*v) / 2; k++) {
+        unsigned char t = b[k];
+
+        b[k] = b[sizeof(*v) - 1 - k];
+        b[sizeof(*v) - 1 - k] = t;
+    }
+}                       /* }}} void swap_double */
+
+/* Read a FETCHBIN reply:
+ *
+ *   <5 + DSCount> Success
+ *   FlushVersion: 1
+ *   Start: <t>
+ *   End: <t>
+ *   Step: <s>
+ *   DSCount: <n>
+ *   DSName-<name>: BinaryData <rows> <size> <LITTLE|BIG>
+ *   <rows * size bytes><newline>
+ *   ... once per DS
+ *
+ * Returns 0 on success. If the daemon answered with an error the status
+ * is returned with the error set and the connection is left open, and
+ * *fallback says what to leave out to get around it. For any other failure
+ * the connection is closed, since the stream position is then unknown. */
+static int fetch_read_bin(
+    rrd_client_t *client,
+    int *fallback,
+    time_t *ret_start,
+    time_t *ret_end,
+    unsigned long *ret_step,
+    unsigned long *ret_ds_num,
+    char ***ret_ds_names,
+    rrd_value_t **ret_data)
+{                       /* {{{ */
+    char      line[RRD_CMD_MAX];
+    char     *ptr;
+    long      lines;
+    unsigned long hdr[5];
+    static const char *const hdr_names[5] =
+        { "FlushVersion", "Start", "End", "Step", "DSCount" };
+    unsigned long ds_num = 0;
+    unsigned long rows;
+    char    **ds_names = NULL;
+    rrd_value_t *data = NULL;
+    double   *col = NULL;
+    unsigned long c, r;
+    int       i;
+
+#define BIN_FAIL(...) do { \
+    rrd_set_error ("rrdc_fetch: " __VA_ARGS__); \
+    goto fail; \
+  } while (0)
+
+    if (recvline(client, line, sizeof(line)) == -1)
+        BIN_FAIL("No response from rrdcached");
+    chomp(line);
+    lines = strtol(line, &ptr, 0);
+    if (ptr == line)
+        BIN_FAIL("Malformed status line");
+    if (lines < 0) {
+        ptr += strspn(ptr, " \t");
+        *fallback = fetch_error_fallback(ptr);
+        rrd_set_error("rrdcached@%s: %s", client->sd_path, ptr);
+        return ((int) lines);
+    }
+
+    for (i = 0; i < 5; i++) {
+        char     *key;
+
+        if (recvline(client, line, sizeof(line)) == -1)
+            BIN_FAIL("Premature end of response packet");
+        chomp(line);
+        if (parse_ulong_header(line, &key, &hdr[i]) != 0)
+            BIN_FAIL("Unable to parse header `%s'", hdr_names[i]);
+        if (strcasecmp(key, hdr_names[i]) != 0)
+            BIN_FAIL("Unexpected header line: Expected `%s', got `%s'",
+                     hdr_names[i], key);
+    }
+    if (hdr[0] != 1)
+        BIN_FAIL("Don't know how to handle flush format version %lu.",
+                 hdr[0]);
+    if (hdr[1] >= hdr[2])
+        BIN_FAIL("Malformed start and end times: start = %lu; end = %lu;",
+                 hdr[1], hdr[2]);
+    if (hdr[3] < 1)
+        BIN_FAIL("Invalid number for Step: %lu", hdr[3]);
+    ds_num = hdr[4];
+    if (ds_num < 1 || (unsigned long) lines != ds_num + 5)
+        BIN_FAIL("Invalid number for DSCount: %lu", ds_num);
+    rows = (hdr[2] - hdr[1]) / hdr[3];
+    if (rows < 1)
+        BIN_FAIL("No data returned or headers invalid.");
+    if (rows > SIZE_MAX / sizeof(double) / ds_num)
+        BIN_FAIL("Fetch range is too large");
+
+    ds_names = (char **) calloc((size_t) ds_num, sizeof(*ds_names));
+    data = (rrd_value_t *) malloc((size_t) rows * ds_num * sizeof(*data));
+    col = (double *) malloc((size_t) rows * sizeof(*col));
+    if (ds_names == NULL || data == NULL || col == NULL)
+        BIN_FAIL("Out of memory");
+
+    for (c = 0; c < ds_num; c++) {
+        char     *name;
+        char     *colon;
+        unsigned long n, size;
+        char      endian[16];
+        char      nl;
+
+        if (recvline(client, line, sizeof(line)) == -1)
+            BIN_FAIL("Premature end of response packet");
+        chomp(line);
+        if (strncmp(line, "DSName-", 7) != 0
+            || (colon = strstr(line, ": BinaryData ")) == NULL)
+            BIN_FAIL("Unexpected binary header `%s'", line);
+        name = line + 7;
+        *colon = '\0';
+        if (sscanf(colon + strlen(": BinaryData "), "%lu %lu %15s",
+                   &n, &size, endian) != 3)
+            BIN_FAIL("Unable to parse binary header for `%s'", name);
+        if (n != rows || size != sizeof(double))
+            BIN_FAIL("Unexpected binary block for `%s': %lu x %lu bytes",
+                     name, n, size);
+        if (strcmp(endian, "BIG") != 0 && strcmp(endian, "LITTLE") != 0)
+            BIN_FAIL("Unknown byte order `%s'", endian);
+        ds_names[c] = strdup(name);
+        if (ds_names[c] == NULL)
+            BIN_FAIL("Out of memory");
+
+        if (recvbytes(client, (char *) col, (size_t) rows * sizeof(*col))
+            != 0)
+            BIN_FAIL("Premature end of binary data");
+        if (recvbytes(client, &nl, 1) != 0 || nl != '\n')
+            BIN_FAIL("Binary block not terminated");
+
+        if (strcmp(endian, NATIVE_BYTE_ORDER) != 0)
+            for (r = 0; r < rows; r++)
+                swap_double(&col[r]);
+        for (r = 0; r < rows; r++)
+            data[(size_t) r * ds_num + c] = col[r];
+    }
+
+    free(col);
+    *ret_start = (time_t) hdr[1];
+    *ret_end = (time_t) hdr[2];
+    *ret_step = hdr[3];
+    *ret_ds_num = ds_num;
+    *ret_ds_names = ds_names;
+    *ret_data = data;
+    return (0);
+
+  fail:
+    {
+        size_t    names_cnt = ds_num;
+
+        rrd_free_ptrs((void ***) &ds_names, &names_cnt);
+    }
+    free(data);
+    free(col);
+    close_connection(client);
+    return (-1);
+#undef BIN_FAIL
+}                       /* }}} int fetch_read_bin */
+
+/* Send "<cmd> <file> <cf> [start [end [step=N] [col...]]]" and read the
+ * reply: FETCHBIN through fetch_read_bin(), FETCH as text. Start and end
+ * are only sent when > 0; step (when > 0) and the columns need both, since
+ * the daemon reads its arguments by position. Returns ENOBUFS when the
+ * request does not fit in one line. */
+static int fetch_request(
+    rrd_client_t *client,
+    const char *cmd,
     const char *filename,   /* {{{ */
     const char *cf,
+    unsigned long req_step,
+    unsigned long req_ds_cnt,
+    const char *const *req_ds_names,
+    int *fallback,
     time_t *ret_start,
     time_t *ret_end,
     unsigned long *ret_step,
@@ -2120,7 +2377,7 @@ int rrd_client_fetch(
     memset(buffer, 0, sizeof(buffer));
     buffer_ptr = &buffer[0];
     buffer_free = sizeof(buffer);
-    status = buffer_add_string("FETCH", &buffer_ptr, &buffer_free);
+    status = buffer_add_string(cmd, &buffer_ptr, &buffer_free);
     if (status != 0) {
         return (ENOBUFS);
     }
@@ -2154,11 +2411,24 @@ int rrd_client_fetch(
         }
 
         if ((ret_end != NULL) && (*ret_end > 0)) {
+            unsigned long i;
+
             snprintf(tmp, sizeof(tmp), "%lu", (unsigned long) *ret_end);
             tmp[sizeof(tmp) - 1] = 0;
             status = buffer_add_string(tmp, &buffer_ptr, &buffer_free);
             if (status != 0) {
                 return (ENOBUFS);
+            }
+
+            if (req_step > 0) {
+                snprintf(tmp, sizeof(tmp), "step=%lu", req_step);
+                if (buffer_add_string(tmp, &buffer_ptr, &buffer_free) != 0)
+                    return (ENOBUFS);
+            }
+            for (i = 0; i < req_ds_cnt; i++) {
+                if (buffer_add_string(req_ds_names[i], &buffer_ptr,
+                                      &buffer_free) != 0)
+                    return (ENOBUFS);
             }
         }
     }
@@ -2168,6 +2438,18 @@ int rrd_client_fetch(
     assert(buffer[buffer_size - 1] == ' ');
     buffer[buffer_size - 1] = '\n';
 
+    if (strcmp(cmd, "FETCHBIN") == 0) {
+        if (client->sd < 0)
+            return (ENOTCONN);
+        if (sendall(client, buffer, buffer_size, 1) == -1) {
+            close_connection(client);
+            rrd_set_error("request: socket error while talking to rrdcached");
+            return (-1);
+        }
+        return fetch_read_bin(client, fallback, ret_start, ret_end, ret_step,
+                              ret_ds_num, ret_ds_names, ret_data);
+    }
+
     res = NULL;
     status = request(client, buffer, buffer_size, &res);
     if (status != 0) {
@@ -2175,6 +2457,7 @@ int rrd_client_fetch(
     }
     status = res->status;
     if (status < 0) {
+        *fallback = fetch_error_fallback(res->message);
         response_free(res);
         return (status);
     }
@@ -2303,7 +2586,94 @@ int rrd_client_fetch(
     return (0);
 #undef READ_NUMERIC_FIELD
 #undef BAIL_OUT
-}                       /* }}} int_rrd_client_fetch */
+}                       /* }}} int fetch_request */
+
+int rrd_client_fetch(
+    rrd_client_t *client,
+    const char *filename,   /* {{{ */
+    const char *cf,
+    time_t *ret_start,
+    time_t *ret_end,
+    unsigned long *ret_step,
+    unsigned long *ret_ds_num,
+    char ***ret_ds_names,
+    rrd_value_t **ret_data)
+{
+    /* every data source at the finest resolution, but read in binary where
+     * the daemon can */
+    time_t    start = ret_start ? *ret_start : 0;
+    time_t    end = ret_end ? *ret_end : 0;
+    unsigned long step = 0;
+    int       status;
+
+    if (ret_step == NULL)
+        return (-1);
+    status = rrd_client_fetch_r2(client, filename, cf, &start, &end, &step,
+                                 0, NULL, ret_ds_num, ret_ds_names, ret_data);
+    if (status != 0)
+        return (status);
+    if (ret_start)
+        *ret_start = start;
+    if (ret_end)
+        *ret_end = end;
+    *ret_step = step;
+    return (0);
+}                       /* }}} int rrd_client_fetch */
+
+int rrd_client_fetch_r2(
+    rrd_client_t *client,
+    const char *filename,   /* {{{ */
+    const char *cf,
+    time_t *ret_start,
+    time_t *ret_end,
+    unsigned long *ret_step,
+    unsigned long req_ds_cnt,
+    const char *const *req_ds_names,
+    unsigned long *ret_ds_num,
+    char ***ret_ds_names,
+    rrd_value_t **ret_data)
+{
+    unsigned long step;
+    int       fallback;
+    int       status;
+
+    if ((client == NULL) || (filename == NULL) || (cf == NULL)
+        || (ret_start == NULL) || (ret_end == NULL) || (ret_step == NULL))
+        return (-1);
+    if (req_ds_names == NULL)
+        req_ds_cnt = 0;
+
+    if (client->sd < 0)
+        return (ENOTCONN);
+
+    /* Ask for everything, and leave out what an older or restricted daemon
+     * refuses. A step above LONG_MAX, such as (unsigned long) -1, means
+     * "finest" to rrd_fetch_r(); the daemon does the same when no step is
+     * sent, and would reject it as step=. */
+  again:
+    fallback = 0;
+    step = !(client->fetch_fallback & FETCH_NO_STEP) && *ret_step <= LONG_MAX
+        ? *ret_step : 0;
+    status = fetch_request(client,
+                           (client->fetch_fallback & FETCH_NO_BIN)
+                           ? "FETCH" : "FETCHBIN", filename, cf, step,
+                           (client->fetch_fallback & FETCH_NO_COLS)
+                           ? 0 : req_ds_cnt, req_ds_names, &fallback,
+                           ret_start, ret_end, ret_step,
+                           ret_ds_num, ret_ds_names, ret_data);
+    if (status == ENOBUFS && req_ds_cnt > 0) {
+        /* too many names for one line: fetch every column instead */
+        req_ds_cnt = 0;
+        goto again;
+    }
+    if ((client->fetch_fallback | fallback) != client->fetch_fallback) {
+        /* each retry leaves out more, so this ends */
+        rrd_clear_error();
+        client->fetch_fallback |= fallback;
+        goto again;
+    }
+    return (status);
+}                       /* }}} int rrd_client_fetch_r2 */
 
 int rrdc_fetch(
     const char *filename,   /* {{{ */
@@ -2324,6 +2694,29 @@ int rrdc_fetch(
     mutex_unlock(&lock);
     return status;
 }                       /* }}} int rrdc_fetch */
+
+int rrdc_fetch_r2(
+    const char *filename,   /* {{{ */
+    const char *cf,
+    time_t *ret_start,
+    time_t *ret_end,
+    unsigned long *ret_step,
+    unsigned long req_ds_cnt,
+    const char *const *req_ds_names,
+    unsigned long *ret_ds_num,
+    char ***ret_ds_names,
+    rrd_value_t **ret_data)
+{
+    int       status;
+
+    mutex_lock(&lock);
+    status =
+        rrd_client_fetch_r2(&default_client, filename, cf, ret_start,
+                            ret_end, ret_step, req_ds_cnt, req_ds_names,
+                            ret_ds_num, ret_ds_names, ret_data);
+    mutex_unlock(&lock);
+    return status;
+}                       /* }}} int rrdc_fetch_r2 */
 
 /* Replace the connection of `client' by a new one to the same daemon.
  * Used after the daemon closed the connection on purpose. If the new
