@@ -582,16 +582,17 @@ static int recvline(
          * If the buffer is empty, refill it.
          */
         if (((len = client->inbuf_used) <= 0) || (client->inbuf == NULL)) {
+            ssize_t   got;
+
             client->inbuf = client->_inbuf;
-            client->inbuf_used =
-                recv(client->sd, client->inbuf, RRD_CMD_MAX, 0);
-            if (client->inbuf_used <= 0) {
-                if (s == buf) {
-                    /* EOF/error: stop with partial or no line */
-                    return (-1);
-                }
+            got = recv(client->sd, client->inbuf, RRD_CMD_MAX, 0);
+            if (got < 0 && errno == EINTR)
+                continue;
+            if (got <= 0) {
+                /* EOF or error, also mid-line: the reply is incomplete */
+                return (-1);
             }
-            len = client->inbuf_used;
+            len = client->inbuf_used = (size_t) got;
         }
         p = client->inbuf;
         /*
