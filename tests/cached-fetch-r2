@@ -1,0 +1,159 @@
+#!/bin/bash
+
+# FETCH and FETCHBIN take step=<seconds> and a list of columns, and
+# rrd_client_fetch_r2() uses them with the binary reply. Check the client
+# (test_fetch_r2.c) and the raw protocol against a daemon of our own.
+
+. $(dirname $0)/functions
+
+if [ -n "$MSYSTEM" ]; then
+	echo "no unix sockets on Windows"
+	exit 77
+fi
+command -v python3 >/dev/null 2>&1 || exit 77
+
+# not $BUILDDIR: the rrdcached-unix test style points it elsewhere
+PROG=$TOP_BUILDDIR/tests/rrd-fetch-r2
+if [ ! -x "$PROG" ]; then
+	echo "rrd-fetch-r2 was not built (rrdcached disabled)"
+	exit 77
+fi
+
+# this test runs its own daemon: stop the one of the rrdcached-tcp/-unix
+# test style and bypass its rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+RRDCACHED="${RRDCACHED:-$TOP_BUILDDIR/src/rrdcached}"
+
+W=$BUILDDIR/`basename $0`_dir
+rm -rf "$W"
+mkdir -p "$W" || fail 1 "mkdir $W"
+W=$(readlink -f -- "$W")
+
+make_sock_dir
+SOCK=$RRDTEST_SOCKDIR/fetch_r2.sock
+PIDFILE=$W/rrdcached.pid
+
+cleanup() {
+	local RC=$?
+	stop_own_cached "$PIDFILE"
+	sleep 0.5
+	remove_sock_dir
+	rm -rf "$W"
+	exit_checking_valgrind $RC
+}
+trap cleanup EXIT
+
+RRD=$W/fetch_r2.rrd
+# 1000 rows of 300 s, then the last 72 h aligned to 1800 s
+BEGIN=1199998800
+$RRDTOOL create "$RRD" --start $BEGIN --step 300 \
+	DS:a:GAUGE:600:U:U DS:b:GAUGE:600:U:U DS:c:GAUGE:600:U:U \
+	RRA:AVERAGE:0.5:1:1000 RRA:AVERAGE:0.5:6:1000 RRA:MAX:0.5:1:1000
+report "create"
+ARGS=
+for i in $(seq 1 1000); do
+	ARGS="$ARGS $((BEGIN + i * 300)):$i:$((i * 2)):$((i % 7)).25"
+done
+$RRDTOOL update "$RRD" $ARGS
+report "update"
+END=$((BEGIN + 1000 * 300))
+START=$((END - 72 * 3600))
+
+$RRDCACHED -p "$PIDFILE" -l "unix:$SOCK" -b "$W" -B
+report "start rrdcached"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	[ -S "$SOCK" ] && break
+	sleep 0.5
+done
+
+"$PROG" "unix:$SOCK" "$RRD" $START $END
+report "rrd_client_fetch_r2 through rrdcached"
+
+# the raw protocol
+python3 - "$SOCK" "$RRD" $START $END <<'PYEOF'
+import socket, sys
+
+sock_path, rrd, start, end = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sock_path)
+f = s.makefile('rb')
+failed = 0
+
+def ask(cmd):
+    s.sendall((cmd + '\n').encode())
+    status = f.readline().decode(errors='replace')
+    n = int(status.split(' ', 1)[0])
+    lines = [f.readline().decode().rstrip('\n') for _ in range(max(n, 0))]
+    return n, status.rstrip('\n'), lines
+
+def check(ok, what, detail=''):
+    global failed
+    print(('OK: ' if ok else 'FAILED: ') + what + ('' if ok else ' ' + detail))
+    if not ok:
+        failed += 1
+
+def rows_of(head, step):
+    """rows announced by the Start:/End: headers"""
+    t = dict(l.split(': ', 1) for l in head if ': ' in l)
+    return (int(t['End']) - int(t['Start'])) // step
+
+n, st, lines = ask('FETCH %s AVERAGE %s %s step=1800 c a' % (rrd, start, end))
+check(n > 0 and 'Step: 1800' in lines and 'DSName: c a' in lines
+      and len(lines) == 6 + rows_of(lines[:5], 1800)
+      and all(len(l.split()) == 3 for l in lines[6:]),
+      'FETCH step=1800 c a', st + repr(lines[:6]))
+
+# step= only counts right after start and end; later it is a column name
+n, st, lines = ask('FETCH %s AVERAGE %s %s b step=1800' % (rrd, start, end))
+check(n < 0 and 'step=1800' in st, 'FETCH b step=1800 is refused', st)
+
+# with a suffix, as rrdtool fetch -r takes it
+n, st, lines = ask('FETCH %s AVERAGE %s %s step=30m a' % (rrd, start, end))
+check(n > 0 and 'Step: 1800' in lines and 'DSName: a' in lines,
+      'FETCH step=30m a', st + repr(lines[:6]))
+
+n, st, lines = ask('FETCH %s AVERAGE %s %s step=300' % (rrd, start, end))
+check(n > 0 and 'Step: 300' in lines and 'DSName: a b c' in lines,
+      'FETCH step=300', st + repr(lines[:6]))
+
+for bad in ('step=0', 'step=x', 'step=', 'step=-5', 'step=5x',
+            'step=300 step=300',
+            'step=99999999999999999999999'):
+    n, st, lines = ask('FETCH %s AVERAGE %s %s %s a' % (rrd, start, end, bad))
+    check(n < 0 and 'step' in st, 'FETCH rejects %s' % bad, st)
+
+n, st, lines = ask('FETCH %s AVERAGE %s %s a nosuch' % (rrd, start, end))
+check(n < 0 and 'nosuch' in st, 'unknown column', st)
+
+n, st, lines = ask('FETCH %s AVERAGE %s %s a a' % (rrd, start, end))
+check(n < 0 and 'already used' in st, 'duplicate column', st)
+
+# FETCHBIN with step and columns: headers, then one binary block per column
+s.sendall(('FETCHBIN %s AVERAGE %s %s step=1800 c a\n'
+           % (rrd, start, end)).encode())
+st = f.readline().decode()
+n = int(st.split(' ', 1)[0])
+hdr = [f.readline().decode().rstrip('\n') for _ in range(5)]
+rows = rows_of(hdr, 1800)
+blocks = []
+for _ in range(n - 5):
+    line = f.readline().decode().rstrip('\n')
+    blocks.append(line)
+    words = line.split()
+    f.read(int(words[2]) * int(words[3]))
+    f.read(1)
+check(n == 7 and 'Step: 1800' in hdr and 'DSCount: 2' in hdr
+      and blocks[0].startswith('DSName-c: BinaryData %d 8 ' % rows)
+      and blocks[1].startswith('DSName-a: BinaryData %d 8 ' % rows),
+      'FETCHBIN step=1800 c a', st + repr(hdr) + repr(blocks))
+
+# still in step after all that
+n, st, lines = ask('PING')
+check(n == 0 and 'PONG' in st, 'PING after the fetches', st)
+sys.exit(1 if failed else 0)
+PYEOF
+report "FETCH/FETCHBIN step= and columns on the wire"

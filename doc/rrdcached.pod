@@ -615,22 +615,46 @@ returns immediately, even though the writes may take a long time.
 Shows any "pending" updates for a file, in order.  The updates shown have
 not yet been written to the underlying RRD file.
 
-=item B<FETCH> I<filename> I<CF> [I<start> [I<end>] [I<ds> ...]]
+=item B<FETCH> I<filename> I<CF> [I<start> [I<end>] [B<step=>I<seconds>] [I<ds> ...]]
 
 Calls C<rrd_fetch> with the specified arguments and returns the result in text
 form. If necessary, the file is flushed to disk first. The client side function
 C<rrdc_fetch> (declared in C<rrd_client.h>) parses the output and behaves just
 like C<rrd_fetch_r> for easy integration of remote queries.
-ds defines the columns to dump - if none are given then all are returned
 
-=item B<FETCHBIN> I<filename> I<CF> [I<start> [I<end>] [I<ds> ...]]
+I<start> and I<end> are plain integers: seconds since the epoch, or, when
+negative, seconds relative to now. They default to one day ago and now.
 
-Calls C<rrd_fetch> with the specified arguments and returns the result in
-text/binary form to avoid unnecessary un/marshalling overhead.
-If necessary, the file is flushed to disk first. The client side function
-C<rrdc_fetch> (declared in C<rrd_client.h>) parses the output and behaves just
-like C<rrd_fetch_r> for easy integration of remote queries.
-ds defines the columns to dump - if none are given then all are returned
+B<step=>I<seconds> asks for that resolution, like B<rrdtool fetch -r>: the
+daemon reads the RRA that suits it best, which may be a coarser one than the
+finest RRA covering the range. As with B<-r>, the number may have a suffix
+such as C<m> for minutes or C<h> for hours (C<step=30m>). Without it, the
+finest RRA covering the range is used. It must come right after I<start>
+and I<end>, before the I<ds> names. Data source names cannot contain C<=>,
+so a daemon that does not know B<step=> reports it as an unknown data
+source.
+
+I<ds> names the columns to return, in that order. Without them all data
+sources are returned. An unknown or repeated name is an error.
+
+Example:
+
+ FETCH /var/lib/rrd/port.rrd AVERAGE 1700000000 1700604800 step=1800 INOCTETS OUTOCTETS
+
+=item B<FETCHBIN> I<filename> I<CF> [I<start> [I<end>] [B<step=>I<seconds>] [I<ds> ...]]
+
+Takes the same arguments as B<FETCH>, but returns each column as one block of
+native doubles, which avoids formatting and parsing every value as text. The
+reply has the header lines of B<FETCH> up to C<DSCount>, then for each column
+the line
+
+ DSName-<name>: BinaryData <rows> 8 <LITTLE|BIG>
+
+followed by I<rows> times 8 bytes (doubles in the daemon's byte order, named
+by C<LITTLE> or C<BIG>) and a newline. The number on the status line counts
+the header lines and one line per column. The client side functions
+C<rrd_client_fetch_r2> and C<rrdc_fetch_r2> use B<FETCHBIN> where the daemon
+offers it.
 
 =item B<FORGET> I<filename>
 
