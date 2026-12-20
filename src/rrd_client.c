@@ -1972,12 +1972,13 @@ int rrd_client_lastupdate(
         return (-1);
     }
 
-    /* Each response line has the format: "<dsname> <lastvalue>" */
+    /* A restored RRD can have an empty last_ds. The daemon still
+     * sends the space after the data source name in that case. */
     for (i = 0; i < ds_count; i++) {
         char     *line = res->lines[i];
         char     *space = strchr(line, ' ');
 
-        if ((space == NULL) || (space == line) || (space[1] == 0)) {
+        if ((space == NULL) || (space == line)) {
             rrd_set_error("rrdc_lastupdate: malformed response line: %s",
                           line);
             /* free what we've allocated so far */

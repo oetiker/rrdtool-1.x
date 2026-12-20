@@ -49,7 +49,7 @@ Bugfixes
   as NaN or 0 before) or an unknown `info` type code; extra names or
   values on a `fetch` line, or a row with an unexpected timestamp;
   `first` and `last` replies with a body; `lastupdate` replies with no
-  data source or an empty value; and `STATS` replies with a line without
+  data source or an empty name; and `STATS` replies with a line without
   a key or a known counter that does not parse, where all of `STATS` now
   fails instead of skipping that entry. @somethingwithproof
 * A program that included only the installed `rrd_client.h` did not
