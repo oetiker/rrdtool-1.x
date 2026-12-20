@@ -65,7 +65,8 @@ uninstall-local:
 	@test -z "$(COMP_RUBY)" || test -z "$(RUBY_INSTALL_DIR)" \
 	  || rm -f "$(DESTDIR)$(RUBY_INSTALL_DIR)/RRD.$(RUBY_DLEXT)"
 
-# rules for building the ruby module
+# mkmf also uses DESTDIR for the interpreter it links against. Clear it
+# while building, even when make install triggers the build.
 # RUBYARCHDIR= is to work around in a makefile quirk not sure 
 # it is is the right thing todo, but it makes rrdtool build on freebsd as well
 ruby:
@@ -76,7 +77,7 @@ ruby:
              ABS_TOP_BUILDDIR=${abs_top_builddir} \
              $(RUBY) ${abs_srcdir}/ruby/extconf.rb \
           && $(MAKE) \
-             EPREFIX=$(exec_prefix) \
+             DESTDIR= EPREFIX=$(exec_prefix) \
              ABS_TOP_SRCDIR=${abs_top_srcdir} \
              ABS_TOP_BUILDDIR=${abs_top_builddir} \
              $(RUBY_MAKE_OPTIONS) RUBYARCHDIR= )

@@ -838,7 +838,10 @@ dnl mkmf does not create an overridden sitearchdir; install-data-local does
 AC_SUBST(RUBY_INSTALL_DIR)
 RUBY_DLEXT=
 AS_IF([test -n "$COMP_RUBY"],
-      [RUBY_DLEXT=`$RUBY -rrbconfig -e 'print RbConfig::CONFIG.fetch("DLEXT")'`])
+      [RUBY_DLEXT=`$RUBY -rrbconfig -e 'print RbConfig::CONFIG.fetch("DLEXT")'`
+       dnl Use the same site directory as mkmf for uninstall.
+       AS_IF([test "x$enable_ruby_site_install" = xyes],
+             [RUBY_INSTALL_DIR=`$RUBY -rrbconfig -e 'print RbConfig::CONFIG.fetch("sitearchdir")'`])])
 AC_SUBST(RUBY_DLEXT)
 
 

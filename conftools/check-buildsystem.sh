@@ -125,8 +125,10 @@ do_install () {
             python3 -c 'import rrdtool' || fail "installed python module does not load"
     fi
     if grep -q '^COMP_RUBY = ruby' bindings/Makefile; then
-        local rb; rb=$(find "$d" -name RRD.so | head -1)
-        case "$rb" in "$d$prefix"/*) ;; *) fail "RRD.so is outside the prefix: $rb";; esac
+        local rb ext
+        ext=$(ruby -rrbconfig -e 'print RbConfig::CONFIG.fetch("DLEXT")')
+        rb=$(find "$d" -name "RRD.$ext" | head -1)
+        case "$rb" in "$d$prefix"/*) ;; *) fail "RRD.$ext is outside the prefix: $rb";; esac
         RUBYLIB=$(dirname "$rb") LD_LIBRARY_PATH=$libdir ruby -e 'require "RRD"' \
             || fail "installed ruby module does not load"
     fi
@@ -161,10 +163,10 @@ do_aliases () {
 }
 
 do_options () {
-    step "--htmldir, RRDTXTDIR, --enable-python-site-install, --localedir"
+    step "--htmldir, RRDTXTDIR, Python and Ruby site installs, --localedir"
     build "$W/opt" --prefix=/usr --htmldir=/usr/doc/x/html RRDTXTDIR=/usr/doc/x/txt \
         --localedir=/usr/share/locale-x --enable-python-site-install \
-        --disable-perl --disable-ruby --disable-lua --disable-tcl
+        --enable-ruby-site-install --disable-perl --disable-lua --disable-tcl
     rm -rf "$W/opt-d"
     (cd "$W/opt" && make -s install DESTDIR="$W/opt-d" >/dev/null)
     [ -f "$W/opt-d/usr/doc/x/html/rrdtool.html" ] || fail "--htmldir not honoured"
@@ -174,11 +176,14 @@ do_options () {
         | make -s -C "$W/opt/bindings" -f Makefile -f - print-pyexecdir)
     ls "$W/opt-d$pyexec"/rrdtool*.so >/dev/null 2>&1 \
         || fail "python module not in pyexecdir ($pyexec)"
+    local rb
+    rb=$(ruby -rrbconfig -e 'print File.join(RbConfig::CONFIG.fetch("sitearchdir"), "RRD." + RbConfig::CONFIG.fetch("DLEXT"))')
+    [ -f "$W/opt-d$rb" ] || fail "Ruby module missing from $rb"
     grep -q 'LOCALEDIR="\\"$(localedir)\\""' "$W/opt/src/Makefile" \
         && grep -q '^localedir = /usr/share/locale-x' "$W/opt/src/Makefile" \
         || fail "--localedir does not reach the program"
     (cd "$W/opt" && make -s uninstall DESTDIR="$W/opt-d" >uninstall.out 2>&1) \
-        || fail "uninstall with --enable-python-site-install"
+        || fail "uninstall with Python and Ruby site installs"
     [ -z "$(find "$W/opt-d" -type f -o -type l)" ] \
         || fail "site install left files after uninstall"
     echo "options: ok"
