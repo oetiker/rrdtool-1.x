@@ -46,7 +46,7 @@ jobs:
     - name: Run valgrind
       run: |
         # make check TESTS_STYLE="valgrind-logfile"
-        make check TESTS_STYLE="valgrind-logfile" TESTS="modify1 modify2 modify3 modify4 modify5 tune1 tune2 graph1 graph2 graphv-jsontime-cdef rpn1 rpn2 rrdcreate compat-cloexec dump-restore create-with-source-1 create-with-source-2 create-with-source-3 create-with-source-4 create-with-source-and-mapping-1 create-from-template-1 dcounter1 xport1 list1 pdp-calc1"
+        make check TESTS_STYLE="valgrind-logfile" TESTS="modify1 modify2 modify3 modify4 modify5 tune1 tune2 graph1 graph2 graphv-jsontime-cdef update-open-pdp-error rpn1 rpn2 rrdcreate compat-cloexec dump-restore create-with-source-1 create-with-source-2 create-with-source-3 create-with-source-4 create-with-source-and-mapping-1 create-from-template-1 dcounter1 xport1 list1 pdp-calc1"
         podchecker doc/*.pod
     - name: Show valgrind error reports
       if: ${{ failure() }}

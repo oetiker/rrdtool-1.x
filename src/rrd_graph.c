@@ -1348,6 +1348,9 @@ int data_calc(
             im->gdes[gdi].data_first = 1;
             im->gdes[gdi].start = 0;
             im->gdes[gdi].end = 0;
+            /* Rebuilding the time range also discards any SHIFT from
+             * the first pass. Do not subtract it again at GF_SHIFT. */
+            im->gdes[gdi].shift = 0;
             steparray = NULL;
             stepcnt = 0;
             dataidx = -1;

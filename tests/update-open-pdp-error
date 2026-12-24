@@ -14,12 +14,12 @@ expect_underflow () {
   shift
   $RRDTOOL update "${BUILD}.rrd" "$@" >"${BUILD}.out" 2>&1
   status=$?
-  if [ "$status" -eq 0 ] || [ "$status" -ge 128 ]; then
+  if [ "$status" -eq 0 ] || [ "$status" -eq 111 ] || [ "$status" -ge 128 ]; then
     fail 1 "$what: exit status $status: $(cat "${BUILD}.out")"
   elif ! grep -q "RPN stack underflow" "${BUILD}.out"; then
     fail 1 "$what: $(cat "${BUILD}.out")"
   else
-    ok "$what"
+    report -s 0 "$what"
   fi
 }
 

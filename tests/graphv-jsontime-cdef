@@ -1,6 +1,6 @@
 #!/bin/bash
 
-. $(dirname $0)/functions
+. "$(dirname "$0")/functions"
 require_graph
 
 # graphv --add-jsontime runs data_calc a second time for the JSON export.
@@ -13,19 +13,37 @@ else
     BUILD=$BUILDDIR/graphv-jsontime-cdef
 fi
 
-rm -f ${BUILD}.rrd
-$RRDTOOL create ${BUILD}.rrd --start 1300000000 --step 60 \
+rm -f "${BUILD}.rrd"
+$RRDTOOL create "${BUILD}.rrd" --start 1500000000 --step 60 \
     DS:a:GAUGE:120:U:U RRA:AVERAGE:0.5:1:10
 report "create"
-$RRDTOOL update ${BUILD}.rrd 1300000060:1 1300000120:2 1300000180:3
+$RRDTOOL update "${BUILD}.rrd" 1500000060:15 1500000120:25 1500000180:35 1500000240:45
 report "update"
 
-OUT=$($RRDTOOL graphv --add-jsontime - --start 1300000000 --end 1300000300 \
-    DEF:a=${BUILD}.rrd:a:AVERAGE CDEF:b=a,2,* VDEF:m=b,MAXIMUM \
-    LINE1:b#ff0000:b GPRINT:m:%lf)
-report "graphv --add-jsontime with a CDEF"
+check_export () {
+    local expected="$1"
+    shift
+    $RRDTOOL graphv --add-jsontime - --start 1500000000 --end 1500000240 --step 60 \
+        "DEF:a=${BUILD}.rrd:a:AVERAGE" 'CDEF:b=a,2,*' VDEF:m=b,MAXIMUM "$@" \
+        LINE1:b#ff0000:b GPRINT:m:%lf >"${BUILD}.out"
+    report "graphv --add-jsontime with a CDEF $*"
 
-echo "$OUT" | grep -q '"data"'
-report -s $? "the JSON export is in the output"
+    # The PNG precedes the JSON blob. Keep the binary data out of shell variables.
+    EXPECTED="$expected" perl -MJSON::PP -0777 -e '
+        <> =~ /datapoints = BLOB_SIZE:\d+\s+(\{.*\})/s or die "missing JSON export";
+        my $rows = decode_json($1)->{data};
+        my @values = split /,/, $ENV{EXPECTED};
+        die "wrong row count" unless @$rows == @values;
+        for my $i (0 .. $#values) {
+            my ($time, $value) = @{$rows->[$i]};
+            die "wrong time" unless $time eq 1500000060 + 60 * $i;
+            die "wrong value" unless $values[$i] eq "null" ? !defined($value)
+                : defined($value) && $value == $values[$i];
+        }
+    ' "${BUILD}.out"
+    report "exported times and values $*"
+}
 
-rm -f ${BUILD}.rrd
+check_export 30,50,70,90
+check_export null,30,50,70 SHIFT:b:60
+rm -f "${BUILD}.rrd" "${BUILD}.out"
