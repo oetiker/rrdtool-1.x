@@ -43,6 +43,9 @@ CLEANFILES = *.rrd info-cached1.xml \
 	modify5-testa1-mod.dump.tmp modify5-testa2-mod.dump.tmp \
 	rpn1.out rpn1.output.out create-with-source-5-test.png
 
+script_tests += security-daemon-tune-argc
+CLEANFILES += security-daemon-tune-argc-cached.log
+
 check_PROGRAMS = \
 	compat-cloexec \
 	rrd-open-security \
@@ -118,6 +121,20 @@ check_PROGRAMS += rrd-client-api
 endif
 rrd_client_api_SOURCES = test_rrd_client_api.c
 rrd_client_api_LDADD = ${top_builddir}/src/librrd.la
+
+script_tests += security-client-response-validation
+
+# Includes src/rrd_client.c to inject allocation failures and to talk to a
+# fake daemon over a socketpair.
+if !MINGW_W64
+if HAVE_STATIC_LIBRRD
+check_PROGRAMS += client-response-parsing
+TESTS += client-response-parsing
+endif
+endif
+client_response_parsing_SOURCES = test_client_response_parsing.c
+client_response_parsing_LDFLAGS = -static
+client_response_parsing_LDADD = ${top_builddir}/src/librrd.la
 
 if BUILD_RRDCACHED
 if HAVE_STATIC_LIBRRD
