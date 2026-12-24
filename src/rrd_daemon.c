@@ -3647,15 +3647,13 @@ static void journal_new_file(
 
     gettimeofday(&now, NULL);
     /* this format assures that the files sort in strcmp() order */
-    new_file =
-        malloc(strlen(journal_dir) + 1 + strlen(JOURNAL_BASE) + 1 + 10 + 1 +
-               6 + 1);
-    if (new_file == NULL) {
+    if (asprintf(&new_file, "%s/%s.%010lld.%06d",
+                 journal_dir, JOURNAL_BASE, (long long) now.tv_sec,
+                 (int) now.tv_usec) < 0) {
+        new_file = NULL;
         RRDD_LOG(LOG_CRIT, "Out of memory.");
         goto error;
     }
-    sprintf(new_file, "%s/%s.%010d.%06d",
-            journal_dir, JOURNAL_BASE, (int) now.tv_sec, (int) now.tv_usec);
 
     new_fd = open(new_file, O_WRONLY | O_CREAT | O_APPEND,
                   S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
@@ -3886,8 +3884,7 @@ static int journal_sort(
 }
 
 /* Is this a file journal_new_file() or the transition code in
- * journal_init() has named: rrd.journal.<sec>.<usec> or rrd.journal.000N?
- * <sec> has a minus sign when the time does not fit into an int. */
+ * journal_init() has named: rrd.journal.<sec>.<usec> or rrd.journal.000N? */
 static int is_journal_file_name(
     const char *name)
 {
@@ -3896,7 +3893,7 @@ static int is_journal_file_name(
     if (strncmp(name, JOURNAL_BASE ".", base_len + 1) != 0)
         return 0;
     name += base_len + 1;
-    return *name != '\0' && name[strspn(name, "-.0123456789")] == '\0';
+    return *name != '\0' && name[strspn(name, ".0123456789")] == '\0';
 }
 
 static void journal_init(
