@@ -857,6 +857,72 @@ static int tune_parse_rra_param(
     return 0;
 }
 
+/* COMPUTE stores its program in the same slots as the heartbeat and
+   limits of a regular data source. Check all uses before the first write.
+   A rename affects how the remaining options resolve their names. */
+static int tune_check_ds(
+    rrd_t *rrd,
+    int argc,
+    const char **argv,
+    const struct optparse_long *longopts)
+{
+    struct optparse options;
+    rrd_t     view = *rrd;
+    int       opt;
+    int       rc = -1;
+
+    optparse_init(&options, argc, argv);
+    while ((opt = optparse_long(&options, longopts, NULL)) != -1) {
+        char      name[DS_NAM_SIZE];
+        char      target[DS_NAM_SIZE];
+        char      dst[DST_SIZE];
+        long      ds;
+        int       compute;
+
+        if (opt != 'h' && opt != 'i' && opt != 'a' && opt != 'd' && opt != 'r')
+            continue;
+        if (sscanf(options.optarg, DS_NAM_FMT, name) != 1)
+            continue;
+        ds = ds_match(&view, name);
+        if (ds < 0)
+            goto done;
+        compute = strcmp(view.ds_def[ds].dst, "COMPUTE") == 0;
+        if (opt == 'r') {
+            if (sscanf(options.optarg, DS_NAM_FMT ":" DS_NAM_FMT,
+                       name, target) != 2)
+                continue;
+            if (view.ds_def == rrd->ds_def) {
+                size_t count = rrd->stat_head->ds_cnt;
+
+                view.ds_def = calloc(count, sizeof(ds_def_t));
+                if (view.ds_def == NULL) {
+                    rrd_set_error("out of memory");
+                    goto done;
+                }
+                memcpy(view.ds_def, rrd->ds_def, count * sizeof(ds_def_t));
+            }
+            memcpy(view.ds_def[ds].ds_nam, target, strlen(target) + 1);
+        } else if (opt == 'd') {
+            if (sscanf(options.optarg, DS_NAM_FMT ":" DST_FMT, name, dst) != 2)
+                continue;
+            if ((strcmp(dst, "COMPUTE") == 0) != compute) {
+                rrd_set_error("cannot change data source %s from %s to %s",
+                              name, view.ds_def[ds].dst, dst);
+                goto done;
+            }
+        } else if (compute) {
+            rrd_set_error("cannot set heartbeat or limits on COMPUTE DS %s",
+                          name);
+            goto done;
+        }
+    }
+    rc = 0;
+done:
+    if (view.ds_def != rrd->ds_def)
+        free(view.ds_def);
+    return rc;
+}
+
 /* Check the old Holt-Winters options and parse the
    RRA#<index>:<name>=<value> arguments, all before tune changes anything:
    with mmap the header is the file itself, so an error half way through
@@ -876,6 +942,9 @@ static int tune_prepare(
     int       opt;
     int       i;
     unsigned long cnt = 0;
+
+    if (tune_check_ds(rrd, argc, argv, longopts) != 0)
+        return -1;
 
     optparse_init(&options, argc, argv);
     while ((opt = optparse_long(&options, longopts, NULL)) != -1) {
