@@ -1,79 +1,165 @@
 #!/usr/bin/perl
-# Rewrite CHANGES at release time:
-#   - rename the leading "RRDtool - master ..." block to "RRDtool X.Y.Z - DATE"
-#   - prepend a fresh empty "RRDtool - master ..." placeholder
+# Collect the changelog fragments in CHANGES.d/ into CHANGES.
 #
-# Idempotent: if CHANGES already contains a "RRDtool X.Y.Z - DATE" line,
-# the script exits 0 without modifications. Safe to run from every release
-# job in CI; the actual mutation only happens once per release.
+# Every unreleased change is a file CHANGES.d/<section>/<name>.md, so that two
+# pull requests never edit the same lines. CHANGES.d/README.md describes the
+# format; it is the one of repo-infra (github.com/oposs/repo-infra).
 #
-# Usage: perl conftools/finalize-changes.pl <version> <date> [file]
+# At release time this script
+#   - checks all fragments,
+#   - adds a "RRDtool X.Y.Z - DATE" block made from them on top of the
+#     released versions in CHANGES,
+#   - deletes the fragments it collected.
+#
+# Idempotent: if CHANGES already contains a "RRDtool X.Y.Z - DATE" line and no
+# fragments are left, the script exits 0 without modifications. Safe to run
+# from every release job in CI, each of which works on its own checkout.
+#
+# Usage: perl conftools/finalize-changes.pl <version> <date> [file [dir]]
+#        perl conftools/finalize-changes.pl --check [file [dir]]
 #   <version>  e.g. 1.9.1
 #   <date>     e.g. 2026-05-13
 #   [file]     defaults to CHANGES
+#   [dir]      defaults to CHANGES.d
+#   --check    only check the format, change nothing
 
 use strict;
 use warnings;
 
-my $version = shift @ARGV;
-my $date    = shift @ARGV;
-my $file    = shift @ARGV // 'CHANGES';
+# Fragment directory => heading in CHANGES, in output order.
+my @SECTIONS = (
+    [ fixed   => 'Bugfixes' ],
+    [ changed => 'Changes' ],
+    [ new     => 'Features' ],
+);
+my $NAME_RE = qr/\A[0-9]{8}-[0-9]{4}-[0-9a-f]{4}-[a-z0-9]+(?:-[a-z0-9]+)*\.md\z/;
 
-unless (defined $version && defined $date) {
-    die "usage: $0 <version> <date> [file]\n";
+my $usage = "usage: $0 <version> <date> [file [dir]]\n"
+          . "       $0 --check [file [dir]]\n";
+
+my $check = @ARGV && $ARGV[0] eq '--check' ? shift @ARGV : undef;
+my ($version, $date);
+unless ($check) {
+    $version = shift @ARGV;
+    $date    = shift @ARGV;
+    die $usage unless defined $version && defined $date;
+    unless ($version =~ /\A[0-9]+\.[0-9]+\.[0-9]+\z/) {
+        die "version must look like X.Y.Z (got: '$version')\n";
+    }
+    unless ($date =~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/) {
+        die "date must look like YYYY-MM-DD (got: '$date')\n";
+    }
 }
-unless ($version =~ /\A[0-9]+\.[0-9]+\.[0-9]+\z/) {
-    die "version must look like X.Y.Z (got: '$version')\n";
+my $file = shift @ARGV // 'CHANGES';
+my $dir  = shift @ARGV // 'CHANGES.d';
+die $usage if @ARGV;
+
+my @errors;
+
+sub slurp {
+    my $path = shift;
+    open my $fh, '<', $path or die "open $path: $!\n";
+    local $/;
+    my $text = <$fh> // '';
+    close $fh;
+    # On Windows CI runners a checkout may have CRLF line endings.
+    $text =~ s/\r\n/\n/g;
+    return $text;
 }
-unless ($date =~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/) {
-    die "date must look like YYYY-MM-DD (got: '$date')\n";
+
+sub list_dir {
+    my $path = shift;
+    opendir my $dh, $path or die "open $path: $!\n";
+    my @names = sort grep { !/\A\.\.?\z/ } readdir $dh;
+    closedir $dh;
+    return @names;
 }
 
-open my $fh, '<', $file or die "open $file: $!\n";
-local $/;
-my $content = <$fh>;
-close $fh;
+# Return the entries of a fragment in the layout of CHANGES ("* " bullets).
+sub entries_of {
+    my $path = shift;
+    my $entries = 0;
+    my $out = '';
+    my $n = 0;
+    for my $line (split /\n/, slurp($path)) {
+        $n++;
+        $line =~ s/\s+\z//;
+        next if $line eq '';
+        if ($line =~ /\A- (\S.*)\z/) {
+            $out .= "* $1\n";
+            $entries++;
+        }
+        elsif ($entries && $line =~ /\A  /) {
+            $out .= "$line\n";
+        }
+        else {
+            push @errors, "$path:$n: expected '- <entry>' or a continuation "
+                        . "line indented by two spaces, got '$line'";
+        }
+    }
+    push @errors, "$path: no entry" unless $entries;
+    return $out;
+}
 
-# Normalize CRLF -> LF. On Windows CI runners actions/checkout writes
-# CHANGES with CRLF line endings, which would defeat the LF-anchored
-# regexes below. The file is always rewritten with LF (matching the repo).
-$content =~ s/\r\n/\n/g;
+my $content = slurp($file);
+if ($content =~ /^RRDtool - master/m) {
+    push @errors, "$file: has a 'RRDtool - master ...' block; "
+                . "unreleased changes belong into $dir/, see $dir/README.md";
+}
 
-# Idempotency: a "RRDtool $version - YYYY-MM-DD" header already present
-# means the rewrite ran on a previous job in the same release; just exit.
+my (%body, @fragments);
+if (-d $dir) {
+    my %known = map { $_->[0] => 1 } @SECTIONS;
+    for my $name (list_dir($dir)) {
+        my $path = "$dir/$name";
+        next if -f $path && !-l $path;
+        push @errors, "$path: not one of the directories "
+                    . join(', ', sort keys %known)
+            unless $known{$name} && -d $path && !-l $path;
+    }
+    for my $section (map { $_->[0] } @SECTIONS) {
+        next unless -d "$dir/$section";
+        for my $name (list_dir("$dir/$section")) {
+            my $path = "$dir/$section/$name";
+            if (-l $path || !-f $path || $name !~ $NAME_RE) {
+                push @errors, "$path: the name must look like "
+                            . "20261224-0930-3fa9-some-topic.md";
+                next;
+            }
+            $body{$section} .= entries_of($path);
+            push @fragments, $path;
+        }
+    }
+}
+else {
+    push @errors, "$dir: no such directory";
+}
+
+die map { "$_\n" } @errors if @errors;
+exit 0 if $check;
+
 if ($content =~ /^RRDtool \Q$version\E - \d{4}-\d{2}-\d{2}\b/m) {
-    exit 0;
+    exit 0 unless @fragments;
+    die "$file already has a block for $version, but $dir/ holds unreleased fragments\n";
+}
+die "no changelog fragments in $dir/ - nothing to release\n" unless @fragments;
+
+my $header = "RRDtool $version - $date";
+my $block  = "$header\n" . '=' x length($header) . "\n";
+for (@SECTIONS) {
+    my ($section, $heading) = @$_;
+    next unless $body{$section};
+    $block .= "$heading\n" . '-' x length($heading) . "\n$body{$section}\n";
 }
 
-my $master_re = qr{
-    \A
-    (\s*)                        # any leading whitespace (CHANGES has a leading \n)
-    RRDtool[ ]-[ ]master[ ]\.\.\.\n
-    =+\n
-    (.*?)                        # body of the master block
-    (?=^RRDtool[ ][0-9])          # right before the next versioned block
-}smx;
+$content =~ s/^(?=RRDtool [0-9])/$block/m
+    or die "$file: no released 'RRDtool X.Y.Z' block found\n";
 
-unless ($content =~ $master_re) {
-    die "$file: no leading 'RRDtool - master ...' block found\n";
+open my $out, '>', $file or die "write $file: $!\n";
+binmode $out;
+print $out $content or die "write $file: $!\n";
+close $out or die "write $file: $!\n";
+
+for my $path (@fragments) {
+    unlink $path or die "unlink $path: $!\n";
 }
-
-my $lead    = $1;
-my $body    = $2;
-my $hdr     = "RRDtool $version - $date";
-my $under   = '=' x length($hdr);
-my $rewrite =
-      $lead
-    . "RRDtool - master ...\n"
-    . "====================\n"
-    . "Bugfixes\n--------\n\n"
-    . "Features\n--------\n\n"
-    . "$hdr\n$under\n"
-    . $body;
-
-$content =~ s/$master_re/$rewrite/smx
-    or die "$file: substitution failed unexpectedly\n";
-
-open $fh, '>', $file or die "write $file: $!\n";
-print $fh $content;
-close $fh;
