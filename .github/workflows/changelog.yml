@@ -1,0 +1,37 @@
+---
+name: Changelog
+
+# yamllint disable-line rule:truthy
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  changelog-format:
+    name: Changelog format
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # On a pull request HEAD is the merge commit and HEAD^1 the base.
+          fetch-depth: 2
+
+      - name: Test the changelog script
+        run: prove conftools/finalize-changes.t
+
+      - name: Check the files in CHANGES.d
+        run: perl conftools/finalize-changes.pl --check
+
+      - name: Check that CHANGES gained no entry
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff -U0 HEAD^1 HEAD -- CHANGES | grep '^+[*-] '; then
+            echo "::error file=CHANGES::Put new entries into a file in CHANGES.d/, see CHANGES.d/README.md"
+            exit 1
+          fi
