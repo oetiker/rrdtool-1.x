@@ -49,3 +49,10 @@ report "$MSG"
 
 $RRDTOOL info --daemon "unix:$SOCK" "$BUILD.rrd" | grep -q '^ds\[a\]\.last_ds = ""$'
 report "info via rrdcached shows empty last_ds"
+
+LOCAL=$($RRDTOOL lastupdate "$BUILD.rrd")
+report "local lastupdate with empty last_ds"
+REMOTE=$($RRDTOOL lastupdate --daemon "unix:$SOCK" "$BUILD.rrd")
+report "lastupdate via rrdcached with empty last_ds"
+[ -n "$LOCAL" ] && [ "$LOCAL" = "$REMOTE" ]
+report "lastupdate via rrdcached preserves the empty value and the next DS"

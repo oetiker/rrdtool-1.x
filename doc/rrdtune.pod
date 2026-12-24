@@ -38,10 +38,9 @@ values stored in the header area of a Round Robin Database (B<RRD>).
 One application of the B<tune> function is to relax the
 validation rules on an B<RRD>. This allows you to fill a new B<RRD> with
 data available in larger intervals than what you would normally want
-to permit. Be very careful with tune operations for COMPUTE data sources.
-Setting the I<min>, I<max>, and  I<heartbeat> for a COMPUTE data source
-without changing the data source type to a non-COMPUTE B<DST> WILL corrupt
-the data source header in the B<RRD>.
+to permit. A B<COMPUTE> data source stores its expression in place of
+the heartbeat, minimum and maximum. B<tune> refuses to set those three
+options for a B<COMPUTE> data source.
 
 A second application of the B<tune> function is to set or alter parameters
 used by the specialized function B<RRAs> for aberrant behavior detection.
@@ -86,7 +85,8 @@ Setting I<max> to 'U' will disable this limit.
 
 =item S<B<--data-source-type>|B<-d> I<ds-name>:I<DST>>
 
-alter the type B<DST> of a data source.
+alter the type B<DST> of a data source. A data source cannot be changed
+to or from B<COMPUTE>.
 
 =item S<B<--data-source-rename>|B<-r> I<old-name>:I<new-name>>
 
@@ -184,9 +184,9 @@ time series changes in a drastic and permanent manner.
 
 =item B<--step>|B<-t> I<newstep>
 
-Changes the step size of the RRD to newstep.
-
-TODO: add proper documentation
+Changes the step size to I<newstep> seconds. The new step must be a
+positive integer smaller than the current step and divide it exactly.
+This operation rewrites the file.
 
 =item B<--daemon>|B<-D> I<address>
 
@@ -272,7 +272,9 @@ These changes are made after the options, so for the same B<RRA> they
 override an option such as B<--alpha>. They are made before the B<DEL:>,
 B<DS:>, B<DELRRA:>, B<RRA:> and B<RRA#>I<index>:[+-=]I<number> changes,
 which rewrite the file. Every I<index> on the command line refers to the
-B<RRAs> as they are numbered before tune runs.
+B<RRAs> as they are numbered before tune runs. If tune refuses a
+structural change, it also discards the option and parameter changes
+from that invocation.
 
 =back
 
