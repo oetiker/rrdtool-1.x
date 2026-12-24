@@ -16,16 +16,15 @@ survive later runs. Run `bash fuzz/test-run.sh` to check success, sanitizer
 failure propagation, reproducer creation and corpus preservation. The leak
 probe requires Linux.
 
-The mutation workflow restores a separate cache for each harness and saves a
-new cache after successful or failed runs. GitHub cache scope and eviction
-rules apply; checked-in seeds remain the fallback. Its artifacts retain logs,
-reproducers and corpora for 30 days. The coverage workflow also retains these
-diagnostics, raw coverage profiles and regression logs after failures, while
-starting from checked-in seeds for repeatability. Cancellation or runner loss
-can interrupt preservation.
+The mutation workflow caches the corpus separately for each harness after
+successful runs. Checked-in seeds remain the fallback. CI reports failures
+without printing the engine output. Raw logs, inputs and profiles can
+contain sensitive data. Only private repositories upload these diagnostic
+artifacts, with seven days of retention. Keep investigation details in a
+private channel. The coverage workflow publishes coverage reports separately.
 
-Download and extract the matching harness artifact from the failed Actions
-run. Build the recorded revision with the same sanitizer configuration, then
+For a private run, download and extract the matching harness artifact.
+Build the recorded revision with the same sanitizer configuration, then
 replay an individual input:
 
 ```sh

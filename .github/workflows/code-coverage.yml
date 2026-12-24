@@ -5,13 +5,17 @@ on:
   pull_request:
     branches: [ master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
     - name: Install dependencies
       run: |
@@ -78,7 +82,7 @@ jobs:
         done
     - name: Upload valgrind logs
       if: ${{ failure() }}
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: valgrind-logs
         path: |
@@ -96,14 +100,14 @@ jobs:
         # Retain all DA line counts, including zero-hit lines, for comparison.
         sed '/^BRDA:/d; /^BRF:/d; /^BRH:/d' coverage-full.info > coverage.info
     - name: Preserve full line and branch coverage
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: coverage-full
         path: |
           coverage.xml
           coverage-full.info
     - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v6
+      uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v6.0.2
       with:
         files: coverage.info
         disable_search: true
@@ -115,7 +119,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
     - name: Install dependencies
       timeout-minutes: 10
@@ -165,12 +169,15 @@ jobs:
         for harness in rrd_open_fuzzer rrd_restore_fuzzer; do
           LLVM_PROFILE_FILE="/tmp/rrd-fuzz-profiles/$harness-%p.profraw" \
             bash fuzz/run.sh "fuzz/$harness" "fuzz-state/$harness" \
-              -seed=1 -runs=10000 -timeout=25 -rss_limit_mb=2048 || status=1
+              -seed=1 -runs=10000 -timeout=25 -rss_limit_mb=2048 > /dev/null 2>&1 || {
+              echo "::error::$harness failed"
+              status=1
+            }
         done
         exit "$status"
 
     - name: Preserve fuzz logs, reproducers, corpus and profiles
-      if: ${{ always() }}
+      if: ${{ always() && github.event.repository.private }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: fuzz-coverage-diagnostics
@@ -180,7 +187,7 @@ jobs:
           /tmp/rrd-fuzz-profiles/
           tests/*.log
           tests/test-suite.trs
-        retention-days: 30
+        retention-days: 7
         if-no-files-found: warn
 
     - name: Export fuzz coverage
@@ -201,26 +208,38 @@ jobs:
           -object fuzz/rrd_restore_fuzzer \
           "${objects[@]}" \
           >fuzz-coverage-full.info
-        # llvm-cov counts every line inside a code region, including
-        # declarations and the continuation lines of a call, which gcov does
-        # not count. Uploading those as misses would mark lines that the
-        # GCC report has no data for as uncovered. Upload only the lines the
-        # fuzzers reached; the full report stays in the artifact below.
-        awk -F'[:,]' '
-          /^(BRDA|BRF|BRH|LF|LH):/ { next }
-          /^DA:/ { if ($3 == 0) next; hit++ }
-          /^end_of_record/ { print "LF:" hit + 0; print "LH:" hit + 0; hit = 0 }
-          { print }
-        ' fuzz-coverage-full.info > fuzz-coverage.info
 
     - name: Preserve full fuzz line and branch coverage
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: fuzz-coverage-full
         path: fuzz-coverage-full.info
 
+  upload-fuzz:
+    name: Combine coverage from both compilers
+    needs: [build, fuzz]
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+    - name: Download GCC coverage
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: coverage-full
+        path: reports/gcc
+    - name: Download LLVM coverage
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: fuzz-coverage-full
+        path: reports/llvm
+    - name: Prepare supplemental coverage
+      run: |
+        bash fuzz/test-coverage.sh
+        awk -v root="$GITHUB_WORKSPACE" -f fuzz/coverage.awk \
+          reports/gcc/coverage-full.info reports/llvm/fuzz-coverage-full.info > fuzz-coverage.info
+        grep -q '^DA:' fuzz-coverage.info
     - name: Upload fuzz coverage to Codecov
-      uses: codecov/codecov-action@v6
+      uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v6.0.2
       with:
         files: fuzz-coverage.info
         disable_search: true
