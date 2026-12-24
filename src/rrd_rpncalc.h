@@ -70,6 +70,7 @@ void      rpnstack_free(
 void      parseCDEF_DS(
     const char *def,
     ds_def_t *ds_def,
+    int       restoring,
     void *key_hash,
     long      (*lookup)(void *,
                         char *));

@@ -253,6 +253,10 @@ names of data source listed previously in the create command. This is
 similar to the restriction that B<CDEF>s must refer only to B<DEF>s
 and B<CDEF>s previously defined in the same graph command.
 
+Older releases accepted PREV(I<name>) in a COMPUTE data source. You
+can still dump and restore these files. To resume updates, replace the
+unsupported expression in the XML dump before restoring it.
+
 When pre-filling the new B<RRD> file using one or more source B<RRD>s, the DS specification
 may hold an optional mapping after the DS name. This takes the form of an
 equal sign followed by a mapped-to DS name and an optional source index enclosed
@@ -715,8 +719,8 @@ using L<"STEP, HEARTBEAT, and Rows As Durations">.
    RRA:HWPREDICT:5d:0.1:0.0035:1d:3 \
    RRA:SEASONAL:1d:0.1:2 \
    RRA:DEVSEASONAL:1d:0.1:2 \
-   RRA:DEVPREDICT:5d:5 \
-   RRA:FAILURES:1d:7:9:5
+   RRA:DEVPREDICT:5d:4 \
+   RRA:FAILURES:1d:7:9:4
 
 Of course, explicit creation need not replicate implicit create, a
 number of arguments could be changed.

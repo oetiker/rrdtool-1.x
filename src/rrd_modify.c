@@ -1532,7 +1532,7 @@ int handle_modify(const rrd_t *in, const char *outfilename,
 	}
     }
     
-    if (rcnt > 0 || acnt > 0 || rraopcnt > 0) {
+    if (rcnt > 0 || acnt > 0 || rraopcnt > 0 || newstep > 0) {
 	unsigned long hashed_name = FnvHash(outfilename);
 	rrd_t *out = rrd_modify_r2(in, del, add, rra_ops, rraopcnt, newstep, hashed_name);
     

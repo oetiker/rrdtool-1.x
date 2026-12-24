@@ -39,6 +39,7 @@
  *
  *****************************************************************************/
 
+#include <limits.h>
 #include <stdlib.h>
 #include <locale.h>
 
@@ -264,12 +265,47 @@ int rrd_tune_r(
     int       smoothing_window = 0;
     const char **modify_argv = NULL;
     int       modify_argc = 0;
+    int       rewrite;
     int       arg_idx;
 
     /* Fix CWE-457 */
     memset(&rrd, 0, sizeof(rrd_t));
     rrd_init(&rrd);
+
+    /* Structural changes replace the file. Keep all preceding edits
+       private until handle_modify has checked the final dependencies.
+       Without mmap, RRD_READVALUES already gives us a private copy. */
+    optparse_init(&options, argc, argv);
+    while ((opt = optparse_long(&options, longopts, NULL)) != -1) {
+        if (opt == '?') {
+            rrd_set_error("%s", options.errmsg);
+            goto done;
+        }
+        if (opt == 't') {
+            char     *end;
+            long      step;
+
+            errno = 0;
+            step = strtol(options.optarg, &end, 10);
+            if (errno || *end || step <= 0 || step > INT_MAX) {
+                rrd_set_error("invalid step '%s'", options.optarg);
+                goto done;
+            }
+            opt_newstep = (int) step;
+        }
+    }
+    modify_argv = (const char **) malloc(sizeof(char *) * (options.argc + 1));
+    if (modify_argv == NULL) {
+        rrd_set_error("out of memory");
+        goto done;
+    }
+    for (arg_idx = options.optind + 1; arg_idx < options.argc; arg_idx++) {
+        if (!is_rra_param_arg(options.argv[arg_idx]))
+            modify_argv[modify_argc++] = options.argv[arg_idx];
+    }
+    rewrite = modify_argc > 0 || opt_newstep > 0;
     rrd_file = rrd_open(in_filename, &rrd, RRD_READWRITE | RRD_LOCK |
+                                           (rewrite ? RRD_PRIVATE : 0) |
                                            RRD_READAHEAD | RRD_READVALUES);
     if (rrd_file == NULL) {
 	goto done;
@@ -287,7 +323,7 @@ int rrd_tune_r(
        file.  Rewrite such a file in the current layout first, as
        rrdtool restore does, then tune the rewritten file. */
     if (atoi(rrd.stat_head->version) < atoi(RRD_VERSION3)
-        && smoothing_window) {
+        && smoothing_window && !rewrite) {
         char      old_version[sizeof(rrd.stat_head->version)];
 
         /* write_rrd() relabels the header in memory; with mmap that
@@ -435,7 +471,8 @@ int rrd_tune_r(
                 /* ds_match handles it own errors */
 		goto done;
             }
-            reset_aberrant_coefficients(&rrd, rrd_file, (unsigned long) ds);
+            reset_aberrant_coefficients(&rrd, rewrite ? NULL : rrd_file,
+                                        (unsigned long) ds);
             if (rrd_test_error()) {
 		goto done;
             }
@@ -446,8 +483,6 @@ int rrd_tune_r(
                 goto done;
             break;
 	case 't':
-	    opt_newstep = atoi(options.optarg);
-	    break;
 	case 'D':
 	    // ignore, handled in previous argv parsing round
 	    break;
@@ -464,7 +499,7 @@ int rrd_tune_r(
     }
     optcnt += change_cnt;
 
-    if (optcnt > 0) {
+    if (optcnt > 0 && !rewrite) {
         rrd_seek(rrd_file, 0, SEEK_SET);
         rrd_write(rrd_file, rrd.stat_head, sizeof(stat_head_t) * 1);
         rrd_write(rrd_file, rrd.ds_def,
@@ -507,17 +542,6 @@ int rrd_tune_r(
             }
     }
 
-    /* the RRA#<index>:<name>=<value> arguments are done; hand the
-       structural changes to rrd_modify, which rewrites the file */
-    modify_argv = (const char **) malloc(sizeof(char *) * (options.argc + 1));
-    if (modify_argv == NULL) {
-        rrd_set_error("out of memory");
-        goto done;
-    }
-    for (arg_idx = options.optind + 1; arg_idx < options.argc; arg_idx++) {
-        if (!is_rra_param_arg(options.argv[arg_idx]))
-            modify_argv[modify_argc++] = options.argv[arg_idx];
-    }
     if (handle_modify(&rrd, in_filename, modify_argc, modify_argv, 0,
                       opt_newstep) < 0)
         goto done;

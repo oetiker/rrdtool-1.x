@@ -14,7 +14,8 @@
 - `rrdtool tune --step` of earlier releases could leave more unknown
   seconds in the current step than the new step is long. `update` now
   clamps the count to the step before using it, and `tune --step` no
-  longer leaves such a count. @somethingwithproof
+  longer leaves such a count. A step change now works on its own,
+  without an accompanying archive or data source edit. @somethingwithproof
 - `rrdtool tune -d <ds>:COMPUTE` turned a data source into COMPUTE without
   a program, after which `info` and `dump` crashed; changing a COMPUTE data
   source to another type broke it the same way. tune now refuses both
@@ -25,11 +26,12 @@
   operator `create` refuses in COMPUTE (TIME, LTIME, STEPWIDTH, PREV,
   NEW*, COUNT, TREND, TRENDNAN, PREDICT, PREDICTSIGMA, PREDICTPERC) is
   refused the same way; `PREV(<name>)`, which earlier releases of create
-  accepted, still opens. @somethingwithproof
+  accepted, still opens and round-trips through dump and restore. @somethingwithproof
 - `rrdtool tune DEL:<ds>` left COMPUTE data sources that use a later data
   source reading the wrong one, and `tune DELRRA` left the Holt-Winters
   RRAs behind it linked to the wrong RRAs. tune now renumbers both, and
   refuses to delete a data source or RRA that a remaining one needs.
+  Refusing a structural change also discards other edits in the command.
   @somethingwithproof
 - Opening an RRD now checks more of its header: the product of an RRA's
   steps and the file's step must not overflow (`rrdtool first` divided by

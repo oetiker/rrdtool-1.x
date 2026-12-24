@@ -381,7 +381,8 @@ rrd_file_t *rrd_open(
             dwCreationDisposition = OPEN_EXISTING;
 #endif
 #ifdef HAVE_MMAP
-            rrd_simple_file->mm_flags = MAP_SHARED;
+            rrd_simple_file->mm_flags =
+                (rdwr & RRD_PRIVATE) ? MAP_PRIVATE : MAP_SHARED;
             rrd_simple_file->mm_prot |= PROT_WRITE;
 #endif
         }

@@ -386,7 +386,7 @@ int parseDS(
         break;
     case DST_CDEF:
         strncpy(ds_def->dst, dst_tmp, DST_SIZE - 1);
-        parseCDEF_DS(dst_args, ds_def, key_hash, lookup);
+        parseCDEF_DS(dst_args, ds_def, 0, key_hash, lookup);
         break;
     default:
         rrd_set_error("invalid DS type specified (%s)", dst_tmp);

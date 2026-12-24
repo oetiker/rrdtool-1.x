@@ -184,9 +184,9 @@ time series changes in a drastic and permanent manner.
 
 =item B<--step>|B<-t> I<newstep>
 
-Changes the step size of the RRD to newstep.
-
-TODO: add proper documentation
+Changes the step size to I<newstep> seconds. The new step must be a
+positive integer smaller than the current step and divide it exactly.
+This operation rewrites the file.
 
 =item B<--daemon>|B<-D> I<address>
 
@@ -272,7 +272,9 @@ These changes are made after the options, so for the same B<RRA> they
 override an option such as B<--alpha>. They are made before the B<DEL:>,
 B<DS:>, B<DELRRA:>, B<RRA:> and B<RRA#>I<index>:[+-=]I<number> changes,
 which rewrite the file. Every I<index> on the command line refers to the
-B<RRAs> as they are numbered before tune runs.
+B<RRAs> as they are numbered before tune runs. If tune refuses a
+structural change, it also discards the option and parameter changes
+from that invocation.
 
 =back
 

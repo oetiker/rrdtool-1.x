@@ -348,6 +348,7 @@ static short addop2str(
 void parseCDEF_DS(
     const char *def,
     ds_def_t *ds_def,
+    int       restoring,
     void *key_hash,
     long      (*lookup)(void *,
                         char *)
@@ -367,11 +368,10 @@ void parseCDEF_DS(
      * COMPUTE DS specific. This is less efficient, but creation doesn't
      * occur too often. */
     for (i = 0; rpnp[i].op != OP_END; i++) {
-        /* PREV(name) is refused here but not in rpn_compute_forbidden_op:
-         * released create accepted it, and info and dump of such a file
-         * must keep working (update of it always failed). */
+        /* Older releases accepted PREV(name). Keep their dumps
+         * restorable, even though update cannot evaluate it. */
         if (rpn_compute_forbidden_op(rpnp[i].op) != NULL ||
-            rpnp[i].op == OP_PREV_OTHER) {
+            (!restoring && rpnp[i].op == OP_PREV_OTHER)) {
             rrd_set_error
                 ("operators TIME LTIME STEPWIDTH PREV PREV(name) NEW* COUNT TREND TRENDNAN PREDICT PREDICTSIGMA PREDICTPERC are not supported with DS COMPUTE");
             free(rpnp);

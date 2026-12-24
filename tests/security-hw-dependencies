@@ -37,6 +37,14 @@ expect_error "create with a SEASONAL pointing at an AVERAGE RRA" \
   $RRDTOOL create "${BUILD}-partner.rrd" --step 1 --start 1000000000 \
   DS:a:GAUGE:10:U:U RRA:AVERAGE:0.5:1:10 RRA:SEASONAL:10:0.1:1
 
+# Explicit group from rrdcreate.pod. DEVSEASONAL is RRA number four.
+$RRDTOOL create "${BUILD}-explicit.rrd" --step 5m \
+  DS:ifOutOctets:COUNTER:30m:0:125000000 \
+  RRA:AVERAGE:0.5:1:2016 RRA:HWPREDICT:5d:0.1:0.0035:1d:3 \
+  RRA:SEASONAL:1d:0.1:2 RRA:DEVSEASONAL:1d:0.1:2 \
+  RRA:DEVPREDICT:5d:4 RRA:FAILURES:1d:7:9:4
+report "create with explicit Holt-Winters RRAs"
+
 # The implicit form links HWPREDICT, SEASONAL, DEVSEASONAL, DEVPREDICT and
 # FAILURES itself; it must keep working, through update and dump/restore.
 $RRDTOOL create "${BUILD}.rrd" --step 1 --start 1000000000 \

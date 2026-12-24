@@ -420,18 +420,16 @@ void reset_aberrant_coefficients(
     unsigned long ds_idx)
 {
     unsigned long cdp_idx, rra_idx, i;
-    unsigned long cdp_start, rra_start;
+    size_t    cdp_start, rra_start;
     rrd_value_t nan_buffer = DNAN;
 
     /* rrd_open() measured the header as it sits in the file.  Building
      * the offsets from sizeof(live_head_t) instead would place them
      * wrong for files before version 3, which store the live header as a
      * bare time_t.  The header ends with cdp_prep and rra_ptr. */
-    rra_start = rrd_file->header_len;
-    cdp_start = rra_start -
-        rrd->stat_head->rra_cnt * sizeof(rra_ptr_t) -
-        (rrd->stat_head->ds_cnt) * (rrd->stat_head->rra_cnt) *
-        sizeof(cdp_prep_t);
+    /* For a structural tune, work on the staged values, starting at
+       offset zero. The caller writes the entire replacement file. */
+    rra_start = rrd_file ? rrd_file->header_len : 0;
 
     /* loop over the RRAs */
     for (rra_idx = 0; rra_idx < rrd->stat_head->rra_cnt; rra_idx++) {
@@ -448,6 +446,12 @@ void reset_aberrant_coefficients(
              * at different times. */
             rrd->cdp_prep[cdp_idx].scratch[CDP_hw_seasonal].u_val = DNAN;
             rrd->cdp_prep[cdp_idx].scratch[CDP_hw_last_seasonal].u_val = DNAN;
+            if (!rrd_file) {
+                rrd_value_t *values = rrd->rrd_value + rra_start / sizeof(rrd_value_t);
+                for (i = 0; i < rrd->rra_def[rra_idx].row_cnt; ++i)
+                    values[i * rrd->stat_head->ds_cnt + ds_idx] = DNAN;
+                break;
+            }
             /* move to first entry of data source for this rra */
             rrd_seek(rrd_file, rra_start + ds_idx * sizeof(rrd_value_t),
                      SEEK_SET);
@@ -476,6 +480,12 @@ void reset_aberrant_coefficients(
         rra_start += rrd->rra_def[rra_idx].row_cnt * rrd->stat_head->ds_cnt *
             sizeof(rrd_value_t);
     }
+    if (!rrd_file)
+        return;
+    cdp_start = rrd_file->header_len -
+        rrd->stat_head->rra_cnt * sizeof(rra_ptr_t) -
+        (rrd->stat_head->ds_cnt) * (rrd->stat_head->rra_cnt) *
+        sizeof(cdp_prep_t);
     rrd_seek(rrd_file, cdp_start, SEEK_SET);
     if (rrd_write(rrd_file, rrd->cdp_prep,
                   sizeof(cdp_prep_t) *
