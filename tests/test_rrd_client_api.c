@@ -156,6 +156,62 @@ static int check_info_failure(
     return failed ? 0 : 1;
 }
 
+/* The same 170 columns fit on one wire line until the fourth negative
+ * sign pushes the newline into the next read. Keep using this connection. */
+static void check_wide_fetch(
+    rrd_client_t *client,
+    const char *file)
+{
+    enum { columns = 170 };
+    char      path[4096], defs[columns][48], row[1024];
+    const char *args[columns + 1], *value = row;
+    time_t    start = 1500000000, end = start + 119;
+    unsigned long count = 0, step = 60;
+    char    **names = NULL;
+    rrd_value_t *data = NULL;
+    int       ok = 1;
+
+    snprintf(path, sizeof(path), "%s.wide.rrd", file);
+    for (int i = 0; i < columns; i++) {
+        snprintf(defs[i], sizeof(defs[i]), "DS:s%d:GAUGE:120:U:U", i);
+        args[i] = defs[i];
+    }
+    args[columns] = "RRA:AVERAGE:0.5:1:10";
+    check(rrd_create_r(path, step, start, columns + 1, args) == 0,
+          "create wide RRD");
+    for (int r = 0; r < 2; r++) {
+        int len = snprintf(row, sizeof(row), "%ld", (long) start + 60 * (r + 1));
+
+        for (int i = 0; i < columns; i++)
+            len += snprintf(row + len, sizeof(row) - len, ":%d",
+                            i < 3 + r ? -1 : 1);
+        check(rrd_update_r(path, NULL, 1, &value) == 0, "update wide RRD");
+    }
+    if (rrd_client_fetch(client, path, "AVERAGE", &start, &end, &step,
+                         &count, &names, &data) != 0 ||
+        count != columns || step != 60 || start != 1500000000 ||
+        end != 1500000120) {
+        ok = 0;
+    } else {
+        for (int i = 0; i < columns; i++) {
+            char      expected[16];
+
+            snprintf(expected, sizeof(expected), "s%d", i);
+            if (strcmp(names[i], expected) != 0 ||
+                data[i] != (i < 3 ? -1 : 1) ||
+                data[columns + i] != (i < 4 ? -1 : 1))
+                ok = 0;
+        }
+    }
+    check(ok, "wide FETCH returns both complete rows");
+    for (unsigned long i = 0; names && i < count; i++)
+        free(names[i]);
+    free(names);
+    free(data);
+    check(rrd_client_is_connected(client) && rrd_client_ping(client),
+          "wide FETCH consumes the final newline");
+}
+
 int main(
     int argc,
     char **argv)
@@ -220,6 +276,7 @@ int main(
           && strcmp(rrd_client_address(client), addr) == 0,
           "rrd_client_address");
     check(rrd_client_ping(client), "rrd_client_ping");
+    check_wide_fetch(client, file);
 
     check(rrd_client_create(client, file, 300, start, 1, 2, create_argv) == 0,
           "rrd_client_create");

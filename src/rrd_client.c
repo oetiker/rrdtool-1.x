@@ -721,8 +721,10 @@ static int recvline(
 
 static int response_read(
     rrd_client_t *client,
-    rrdc_response_t **ret_response)
+    rrdc_response_t **ret_response,
+    int fetch)
 {                       /* {{{ */
+    char     *wide = NULL;
     rrdc_response_t *ret = NULL;
     int       status = 0;
 
@@ -786,23 +788,47 @@ static int response_read(
     if (ret->lines == NULL)
         DIE(-6);
 
+    size_t    capacity = sizeof(buffer);
+
     for (i = 0; i < expected_lines; i++) {
-        if (recvline(client, buffer, sizeof(buffer)) == -1)
+        char     *line = wide ? wide : buffer;
+
+        if (recvline(client, line, capacity) == -1)
             DIE(-7);
 
-        chomp(buffer);
+        chomp(line);
 
-        ret->lines[ret->lines_num] = strdup(buffer);
+        ret->lines[ret->lines_num] = strdup(line);
         if (ret->lines[ret->lines_num] == NULL)
             DIE(-8);
         ret->lines_num++;
+
+        /* FETCH v1 sends DSCount before DSName and the data rows. The
+         * daemon emits fields separately, so a row may span several
+         * reads. Reserve room for each name or signed %0.17e value,
+         * plus the timestamp and delimiters. Only parse the scratch copy. */
+        if (fetch && i == 4) {
+            uintmax_t count;
+            char     *key;
+
+            if (parse_uintmax_header(buffer, &key, &count) == 0 &&
+                strcasecmp(key, "DSCount") == 0 && count <= RRD_CMD_MAX &&
+                64 + 32 * count > sizeof(buffer)) {
+                capacity = 64 + 32 * (size_t) count;
+                wide = malloc(capacity);
+                if (wide == NULL)
+                    DIE(-8);
+            }
+        }
     }
 
   out:
+    free(wide);
     *ret_response = ret;
     return (status);
 
   err_out:
+    free(wide);
     response_free(ret);
     close_connection(client);
     return (status);
@@ -863,7 +889,8 @@ static int request(
     }
 
     res = NULL;
-    status = response_read(client, &res);
+    status = response_read(client, &res,
+                           buffer_size >= 6 && memcmp(buffer, "FETCH ", 6) == 0);
 
     if (status != 0) {
         if (status < 0)
