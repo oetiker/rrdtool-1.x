@@ -15,8 +15,9 @@
 /daemon-fetch-security
 /tune-legacy-version
 /tune-daemon-error
-/rrd-client-api
 /tune-legacy-aberrant
+/client-header-standalone
+/rrd-client-api
 
 # scratch output of the tests (removed by make clean)
 /graph*.pdf
