@@ -2069,6 +2069,48 @@ static void prefill_bin(
 }
 
 
+/* Convert a pdp_prep copied from a source RRD with a different step.
+ *
+ * PDP_val is the sum of rate * seconds over the known seconds of the PDP
+ * the source is building, and the target PDP covers a different time.
+ * Assume that the unknown seconds of the source came first and that the
+ * rate was constant after them, and keep the part both PDPs share. All
+ * other seconds of the target PDP are unknown.
+ */
+static void rescale_pdp_prep(
+    const rrd_t *rrd,
+    const rrd_t *srrd,
+    pdp_prep_t *pdp)
+{
+    double    source_end = (double) srrd->live_head->last_up +
+        srrd->live_head->last_up_usec / 1e6;
+    double    source_known =
+        (double) (srrd->live_head->last_up %
+                  (time_t) srrd->stat_head->pdp_step) +
+        srrd->live_head->last_up_usec / 1e6 -
+        (double) pdp->scratch[PDP_unkn_sec_cnt].u_cnt;
+    double    target_end = (double) rrd->live_head->last_up;
+    double    target_elapsed =
+        (double) (rrd->live_head->last_up %
+                  (time_t) rrd->stat_head->pdp_step);
+    double    begin = source_end - source_known;
+    double    end = source_end < target_end ? source_end : target_end;
+    double    shared;
+
+    if (begin < target_end - target_elapsed)
+        begin = target_end - target_elapsed;
+    shared = end - begin;
+
+    if (source_known > 0 && shared > 0) {
+        pdp->scratch[PDP_val].u_val *= shared / source_known;
+    } else {
+        shared = 0;
+        pdp->scratch[PDP_val].u_val = DNAN;
+    }
+    pdp->scratch[PDP_unkn_sec_cnt].u_cnt =
+        (unsigned long) (target_elapsed - shared + 0.5);
+}
+
 /* 
  * prefill last value for the target RRA if we haven't done so yet (That is, 
  * if the last value is still unknown). We can only *really* do this, if the 
@@ -2132,28 +2174,14 @@ static void prefill_pdp_prep(
                        srrd->pdp_prep + candidate->extra.l,
                        sizeof(pdp_prep_t));
 
-                /* in case the step sizes of target and source do not match, 
-                 * we take an additional look at the unknown seconds, because that
-                 * value should not be larger than the step size.
-                 * 
-                 * We also assume, that it is unusual to explicitly add unknown data to an
-                 * RRD, so we use the current value in any case, and assume the unknown data to
-                 * be at the beginning of the current pdp_prep time range.
-                 * 
-                 * I really hope that I got the semantics right here - PSt.
-                 */
-
-                if (rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].u_val >
-                    rrd->stat_head->pdp_step) {
-                    long      source_known =
-                        srrd->stat_head->pdp_step -
-                        rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].
-                        u_val;
-                    long      max_target_known =
-                        rrd->live_head->last_up - current_pdp_begin_time;
-
+                if (rrd->stat_head->pdp_step != srrd->stat_head->pdp_step) {
+                    rescale_pdp_prep(rrd, srrd, rrd->pdp_prep + ds_index);
+                } else if (rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].
+                           u_cnt > rrd->stat_head->pdp_step) {
+                    /* released tune --step left such counts behind; the
+                     * PDP is all unknown */
                     rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].u_cnt =
-                        max(0, max_target_known - source_known);
+                        rrd->stat_head->pdp_step;
                 }
 
                 /* we now have set a known last DS value in the pdp_prep, break 
