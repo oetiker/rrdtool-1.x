@@ -37,11 +37,14 @@ $RRDTOOL dump "$N.rrd" >"$N-1.xml"
 report dump
 
 # The reference comes from rrdtool before the links were checked: the dump
-# without comments, init_flag (random) and unknown rows, and of the rows
-# every 20th. $DIFF9 rounds the new values to 7 digits, so the reference has 7.
-perl -ne 's/<!--.*?-->//g; next if /init_flag|<row><v>NaN|^\s*$/;
-  next if /<row>/ && ++$n % 20; s/\s+//g; print "$_\n"' "$N-1.xml" |
-  $DIFF9 "$BASEDIR/hw-manual-example.ref" -
+# without comments, init_flag (random), seasonal_smooth_idx (depends on the
+# size of long) and unknown rows, and of the rows every 20th. The last digits
+# differ between platforms, so compare six.
+perl -ne 's/<!--.*?-->//g;
+  next if /init_flag|seasonal_smooth_idx|<row><v>NaN|^\s*$/;
+  next if /<row>/ && ++$n % 20; s/\s+//g;
+  s/([-+]?\d\.\d+e[-+]\d+)/sprintf("%0.5e",$1)/ge; print "$_\n"' "$N-1.xml" |
+  $DIFF "$BASEDIR/hw-manual-example.ref" -
 report "the stored values are those of earlier releases"
 
 $RRDTOOL restore "$N-1.xml" "$N-restored.rrd"
