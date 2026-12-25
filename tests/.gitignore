@@ -17,6 +17,7 @@
 /modify-failures
 /daemon-fetch-security
 /tune-legacy-version
+/verify-failures
 /tune-daemon-error
 /tune-legacy-aberrant
 /client-header-standalone
