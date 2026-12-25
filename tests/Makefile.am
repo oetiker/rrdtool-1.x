@@ -134,6 +134,7 @@ endif
 endif
 
 script_tests += security-restore-zero-row-cnt security-restore-malformed-row
+script_tests += restore-unreadable-header
 EXTRA_DIST += security-restore-malformed-row.xml
 
 CLEANFILES += security-header-counts.out

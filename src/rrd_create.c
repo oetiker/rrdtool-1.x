@@ -6,6 +6,7 @@
 
 #include "mutex.h"
 #include <stdlib.h>
+#include <stdint.h>
 #include <time.h>
 #include <locale.h>
 #include <math.h>
@@ -1352,12 +1353,56 @@ static int rrd_init_data(
 }
 
 
+/* Refuse to write a file that rrd_open() would not read back. The error
+ * texts are those of rrd_open(). */
+int rrd_check_new_header(
+    const char *filename,
+    const rrd_t *rrd)
+{
+    unsigned long i;
+
+    if (atoi(rrd->stat_head->version) > atoi(RRD_VERSION5)) {
+        rrd_set_error("can't handle RRD file version %s",
+                      rrd->stat_head->version);
+        return -1;
+    }
+    if (rrd->stat_head->pdp_step == 0) {
+        rrd_set_error("header pdp_step is zero");
+        return -1;
+    }
+    for (i = 0; i < rrd->stat_head->rra_cnt; i++) {
+        const rra_def_t *rra = rrd->rra_def + i;
+
+        if (rra->row_cnt == 0 || rra->pdp_cnt == 0) {
+            rrd_set_error("'%s' RRA %lu has zero row_cnt/pdp_cnt", filename,
+                          i);
+            return -1;
+        }
+        /* The time of the oldest row is a signed 64-bit offset from the
+         * last update. The limit must not depend on the size of long:
+         * where long has 32 bits, valid files span more than LONG_MAX
+         * seconds. */
+        if (rra->pdp_cnt > (uint64_t) INT64_MAX / rrd->stat_head->pdp_step ||
+            rra->row_cnt - 1 > (uint64_t) INT64_MAX /
+            ((uint64_t) rra->pdp_cnt * rrd->stat_head->pdp_step)) {
+            rrd_set_error("'%s' header describes an impossibly large "
+                          "database (RRA %lu time span is too large)",
+                          filename, i);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int write_rrd(
     const char *outfilename,
     rrd_t *out)
 {
     int       rc = -1;
     char     *tmpfilename = NULL;
+
+    if (rrd_check_new_header(outfilename, out) != 0)
+        return -1;
 
     /* write out the new file */
 #ifdef HAVE_LIBRADOS
