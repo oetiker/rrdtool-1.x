@@ -1426,6 +1426,9 @@ int write_file(
 {
     FILE     *fh;
 
+    if (rrd_check_new_header(file_name, rrd) != 0)
+        return (-1);
+
 #ifdef HAVE_LIBRADOS
     if (strncmp("ceph//", file_name, 6) == 0) {
       return rrd_rados_create(file_name + 6, rrd);
