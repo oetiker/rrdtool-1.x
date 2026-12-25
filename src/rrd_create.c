@@ -6,6 +6,7 @@
 
 #include "mutex.h"
 #include <stdlib.h>
+#include <stdint.h>
 #include <time.h>
 #include <locale.h>
 #include <math.h>
@@ -1352,12 +1353,56 @@ static int rrd_init_data(
 }
 
 
+/* Refuse to write a file that rrd_open() would not read back. The error
+ * texts are those of rrd_open(). */
+int rrd_check_new_header(
+    const char *filename,
+    const rrd_t *rrd)
+{
+    unsigned long i;
+
+    if (atoi(rrd->stat_head->version) > atoi(RRD_VERSION5)) {
+        rrd_set_error("can't handle RRD file version %s",
+                      rrd->stat_head->version);
+        return -1;
+    }
+    if (rrd->stat_head->pdp_step == 0) {
+        rrd_set_error("header pdp_step is zero");
+        return -1;
+    }
+    for (i = 0; i < rrd->stat_head->rra_cnt; i++) {
+        const rra_def_t *rra = rrd->rra_def + i;
+
+        if (rra->row_cnt == 0 || rra->pdp_cnt == 0) {
+            rrd_set_error("'%s' RRA %lu has zero row_cnt/pdp_cnt", filename,
+                          i);
+            return -1;
+        }
+        /* The time of the oldest row is a signed 64-bit offset from the
+         * last update. The limit must not depend on the size of long:
+         * where long has 32 bits, valid files span more than LONG_MAX
+         * seconds. */
+        if (rra->pdp_cnt > (uint64_t) INT64_MAX / rrd->stat_head->pdp_step ||
+            rra->row_cnt - 1 > (uint64_t) INT64_MAX /
+            ((uint64_t) rra->pdp_cnt * rrd->stat_head->pdp_step)) {
+            rrd_set_error("'%s' header describes an impossibly large "
+                          "database (RRA %lu time span is too large)",
+                          filename, i);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int write_rrd(
     const char *outfilename,
     rrd_t *out)
 {
     int       rc = -1;
     char     *tmpfilename = NULL;
+
+    if (rrd_check_new_header(outfilename, out) != 0)
+        return -1;
 
     /* write out the new file */
 #ifdef HAVE_LIBRADOS
@@ -2069,6 +2114,48 @@ static void prefill_bin(
 }
 
 
+/* Convert a pdp_prep copied from a source RRD with a different step.
+ *
+ * PDP_val is the sum of rate * seconds over the known seconds of the PDP
+ * the source is building, and the target PDP covers a different time.
+ * Assume that the unknown seconds of the source came first and that the
+ * rate was constant after them, and keep the part both PDPs share. All
+ * other seconds of the target PDP are unknown.
+ */
+static void rescale_pdp_prep(
+    const rrd_t *rrd,
+    const rrd_t *srrd,
+    pdp_prep_t *pdp)
+{
+    double    source_end = (double) srrd->live_head->last_up +
+        srrd->live_head->last_up_usec / 1e6;
+    double    source_known =
+        (double) (srrd->live_head->last_up %
+                  (time_t) srrd->stat_head->pdp_step) +
+        srrd->live_head->last_up_usec / 1e6 -
+        (double) pdp->scratch[PDP_unkn_sec_cnt].u_cnt;
+    double    target_end = (double) rrd->live_head->last_up;
+    double    target_elapsed =
+        (double) (rrd->live_head->last_up %
+                  (time_t) rrd->stat_head->pdp_step);
+    double    begin = source_end - source_known;
+    double    end = source_end < target_end ? source_end : target_end;
+    double    shared;
+
+    if (begin < target_end - target_elapsed)
+        begin = target_end - target_elapsed;
+    shared = end - begin;
+
+    if (source_known > 0 && shared > 0) {
+        pdp->scratch[PDP_val].u_val *= shared / source_known;
+    } else {
+        shared = 0;
+        pdp->scratch[PDP_val].u_val = DNAN;
+    }
+    pdp->scratch[PDP_unkn_sec_cnt].u_cnt =
+        (unsigned long) (target_elapsed - shared + 0.5);
+}
+
 /* 
  * prefill last value for the target RRA if we haven't done so yet (That is, 
  * if the last value is still unknown). We can only *really* do this, if the 
@@ -2132,28 +2219,14 @@ static void prefill_pdp_prep(
                        srrd->pdp_prep + candidate->extra.l,
                        sizeof(pdp_prep_t));
 
-                /* in case the step sizes of target and source do not match, 
-                 * we take an additional look at the unknown seconds, because that
-                 * value should not be larger than the step size.
-                 * 
-                 * We also assume, that it is unusual to explicitly add unknown data to an
-                 * RRD, so we use the current value in any case, and assume the unknown data to
-                 * be at the beginning of the current pdp_prep time range.
-                 * 
-                 * I really hope that I got the semantics right here - PSt.
-                 */
-
-                if (rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].u_val >
-                    rrd->stat_head->pdp_step) {
-                    long      source_known =
-                        srrd->stat_head->pdp_step -
-                        rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].
-                        u_val;
-                    long      max_target_known =
-                        rrd->live_head->last_up - current_pdp_begin_time;
-
+                if (rrd->stat_head->pdp_step != srrd->stat_head->pdp_step) {
+                    rescale_pdp_prep(rrd, srrd, rrd->pdp_prep + ds_index);
+                } else if (rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].
+                           u_cnt > rrd->stat_head->pdp_step) {
+                    /* released tune --step left such counts behind; the
+                     * PDP is all unknown */
                     rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].u_cnt =
-                        max(0, max_target_known - source_known);
+                        rrd->stat_head->pdp_step;
                 }
 
                 /* we now have set a known last DS value in the pdp_prep, break 
