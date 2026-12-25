@@ -2139,6 +2139,7 @@ static int handle_request_fetch_parse(
     if (!check_file_access(parsed->file, sock)) {
         send_response(sock, RESP_ERR, "%s: %s\n", parsed->file,
                       rrd_strerror(EACCES));
+        free(parsed->file);
         return -1;      /* failure */
     }
 
@@ -2147,6 +2148,7 @@ static int handle_request_fetch_parse(
         send_response(sock, RESP_ERR,
                       "flush_file (%s) failed with status %i.\n",
                       parsed->file, status);
+        free(parsed->file);
         return status;
     }
 
@@ -2164,6 +2166,7 @@ static int handle_request_fetch_parse(
             send_response(sock, RESP_ERR,
                           "Cannot parse start time `%s': Only simple integers are allowed.\n",
                           start_str);
+            free(parsed->file);
             return -1;
         }
 
@@ -2187,6 +2190,7 @@ static int handle_request_fetch_parse(
             send_response(sock, RESP_ERR,
                           "Cannot parse end time `%s': Only simple integers are allowed.\n",
                           end_str);
+            free(parsed->file);
             return -1;
         }
 
@@ -2209,6 +2213,7 @@ static int handle_request_fetch_parse(
     if (status != 0) {
         send_response(sock, RESP_ERR,
                       "rrd_fetch_r failed: %s\n", rrd_get_error());
+        free(parsed->file);
         return -1;
     }
 
@@ -2250,10 +2255,10 @@ static int handle_request_fetch_parse(
                 }
             }
             if (found >= parsed->ds_cnt) {
-                free_fetch_parsed(parsed);
                 send_response(sock, RESP_ERR,
                               "field %s not found in %s\n",
                               field, parsed->file);
+                free_fetch_parsed(parsed);
                 return -1;
             }
             for (i = 0; i < parsed->field_cnt; i++) {
