@@ -1,0 +1,77 @@
+#!/bin/bash
+
+# At startup rrdcached took every file in the journal directory (-j) whose
+# name starts with rrd.journal for a journal, and copied the name into a
+# buffer that only fits its own journal names. After a client had created
+# an RRD file with a longer name there, the daemon aborted at every start.
+# Create such a file, restart the daemon and check that it runs and that it
+# still replays its own journal.
+
+. $(dirname $0)/functions
+
+if [ -n "$MSYSTEM" ]; then
+	echo "no rrdcached tests on Windows"
+	exit 77
+fi
+
+# this test runs its own daemon: stop the one of the rrdcached-tcp/-unix
+# test style and bypass its rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+RRDCACHED="${RRDCACHED:-$TOP_BUILDDIR/src/rrdcached}"
+
+W=$BUILDDIR/`basename $0`_dir
+rm -rf "$W"
+mkdir -p "$W/base/journal" || fail 1 "mkdir $W"
+W=$(readlink -f -- "$W")
+make_sock_dir
+SOCK="$RRDTEST_SOCKDIR/journal-name.sock"
+PIDFILE="$W/rrdcached.pid"
+
+start_daemon() {
+	# -w 3600: nothing gets written to disk unless a client asks for a flush
+	$RRDCACHED -p "$PIDFILE" -l "unix:$SOCK" -b "$W/base" -B -w 3600 -z 1 \
+		-j "$W/base/journal"
+}
+
+start_daemon
+report "start rrdcached"
+trap 'RC=$?; stop_own_cached "$PIDFILE"; remove_sock_dir; rm -rf "$W"; exit_checking_valgrind $RC' EXIT
+sleep 1
+
+LONG=$W/base/journal/rrd.journal.$(printf 'A%.0s' $(seq 1 188))
+for f in "$W/base/name.rrd" "$LONG"; do
+	$RRDTOOL create "$f" -d "unix:$SOCK" --start 1000000000 --step 1 \
+		DS:a:GAUGE:20:U:U RRA:LAST:0.5:1:100
+	report "create ${f##*/} via daemon"
+done
+test -f "$LONG"
+report "the file with the long name is in the journal directory"
+
+$RRDTOOL update -d "unix:$SOCK" "$W/base/name.rrd" 1000000001:1
+report "update via daemon"
+
+# without -F the cached value survives only in the journal
+PID=$(cat "$PIDFILE")
+kill $PID
+report "stop rrdcached"
+for i in $(seq 1 50); do
+	kill -0 $PID 2>/dev/null || break
+	sleep 0.2
+done
+! kill -0 $PID 2>/dev/null
+report "rrdcached has stopped"
+
+start_daemon
+report "restart rrdcached"
+sleep 1
+
+$RRDTOOL flushcached -d "unix:$SOCK" "$W/base/name.rrd"
+report "rrdcached runs in spite of the long file name"
+
+out=$($RRDTOOL lastupdate "$W/base/name.rrd" | tr '\n' '|')
+test "$out" = " a||1000000001: 1|"
+report "its own journal was replayed (got '$out')"
