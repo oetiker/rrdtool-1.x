@@ -582,7 +582,8 @@ static int mod_rras(const rrd_t *in, rrd_t *out, const int *ds_map,
 	}
 
 	if (rra_op && rra_op->final_row_count == 0) {
-	    // RRA deleted - skip !
+	    // RRA deleted - skip it, and its values in the input
+	    total_cnt += in->stat_head->ds_cnt * in->rra_def[rra_index].row_cnt;
 	    continue;
 	}
 
@@ -642,7 +643,7 @@ static int mod_rras(const rrd_t *in, rrd_t *out, const int *ds_map,
 		// now try to populate the newly added rows 
 		populate_row(in, out, ds_map,
 			     out->rra_def + out_rra, 
-			     out->rra_ptr[rra_index].cur_row,
+			     out->rra_ptr[out_rra].cur_row,
 			     out->rrd_value + total_cnt_out,
 			     0, row_count);
 
