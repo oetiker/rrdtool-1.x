@@ -851,7 +851,7 @@ rrd_file_t *rrd_open(
         close_and_unlock(rrd_simple_file->fd);
 
         if (e) {
-            /* e can hold a "%" from the file name or the file */
+            /* the message can contain text from the file; not a format */
             rrd_set_error("%s", e);
             free(e);
         } else
