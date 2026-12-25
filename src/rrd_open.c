@@ -23,8 +23,6 @@
 #include <stdint.h>
 
 #include "rrd_tool.h"
-#include "rrd_hw.h"
-#include "rrd_rpncalc.h"
 #include "compat-cloexec.h"
 #include "unused.h"
 
@@ -656,10 +654,6 @@ rrd_file_t *rrd_open(
                           file_name, i);
             goto out_close;
         }
-        if (strcmp(rrd->ds_def[i].dst, "COMPUTE") == 0 &&
-            rpn_compact_check((rpn_cdefds_t *) &rrd->ds_def[i].par[DS_cdef],
-                              rrd->stat_head->ds_cnt) != 0)
-            goto out_close;
     }
     for (unsigned long i = 0; i < rrd->stat_head->rra_cnt; ++i) {
         if (memchr(rrd->rra_def[i].cf_nam, '\0', CF_NAM_SIZE) == NULL) {
@@ -668,10 +662,11 @@ rrd_file_t *rrd_open(
             goto out_close;
         }
     }
-    /* Holt-Winters partner links are checked by update, the only reader
-     * that follows them.  Released rrdtool tune left stale links behind
-     * when it deleted an RRA, and info and dump must still open such a
-     * file so it can be inspected and repaired through restore. */
+    /* Stale Holt-Winters links and COMPUTE programs that cannot be
+     * evaluated do not stop the open: released versions wrote both, and
+     * the other data in the file is good.  update checks the links
+     * (rrd_check_hw_dependencies) and stores UNKNOWN for such a COMPUTE DS;
+     * info and dump mark what is missing (rpn_compact2str). */
 
     /* Validate disk-supplied FAILURES history bounds before any consumer
      * (including info and update) can use the fixed-size scratch buffer. */

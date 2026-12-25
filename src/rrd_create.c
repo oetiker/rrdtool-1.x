@@ -874,6 +874,8 @@ int rrd_create_r2(
                sizeof(ds_def_t) * trrd.stat_head->ds_cnt);
         memcpy(rrd.rra_def, trrd.rra_def,
                sizeof(rra_def_t) * trrd.stat_head->rra_cnt);
+        /* DS: arguments can add data sources behind these */
+        rpn_keep_missing_ds(rrd.ds_def, rrd.stat_head->ds_cnt);
 
         rrd_close(tf);
     }

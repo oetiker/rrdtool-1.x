@@ -202,7 +202,7 @@ static int copy_or_delete_DSs(const rrd_t *in, rrd_t *out, char *ops) {
 		continue;
 	    if (rpnc[i].val < 0
 		|| (unsigned long) rpnc[i].val >= in->stat_head->ds_cnt)
-		continue;   /* rrd_open already refuses such a program */
+		continue;   /* already missing in the input file */
 	    if (ops[rpnc[i].val] != 'c') {
 		rrd_set_error("cannot delete DS %s: COMPUTE DS %s uses it",
 			      in->ds_def[rpnc[i].val].ds_nam,
@@ -922,6 +922,8 @@ static rrd_t *rrd_modify_structure(const rrd_t *in,
     }
     
     /* now add any DS definitions to be added */
+    if (addDS != NULL)
+	rpn_keep_missing_ds(out->ds_def, out->stat_head->ds_cnt);
     int added_cnt = add_dss(in, out, addDS);
     if (added_cnt < 0) {
 	// error
@@ -999,8 +1001,8 @@ static rrd_t *rrd_modify_structure(const rrd_t *in,
     rc = add_rras(in, out, ds_map, rra_mod_ops, rra_mod_ops_cnt, hash);
     if (rc != 0) goto done;
 
-    /* rrd_open refuses files without RRAs or with Holt-Winters RRAs whose
-       partner links do not fit, so do not write them */
+    /* rrd_open refuses files without RRAs, and update refuses Holt-Winters
+       links to RRAs that do not exist, so do not write them */
     rc = -1;
     if (out->stat_head->rra_cnt == 0) {
 	rrd_set_error("cannot delete every RRA");

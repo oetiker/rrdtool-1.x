@@ -32,11 +32,10 @@ $RRDTOOL restore "${BUILD}-prev.xml" "${BUILD}-restored.rrd"
 report "restore a legacy COMPUTE expression"
 $RRDTOOL info "${BUILD}-restored.rrd" | grep -Fq 'ds[c].cdef = "a,PREV(a),+"'
 report "restore preserves PREV(name)"
-if $RRDTOOL update "${BUILD}-restored.rrd" 1000000060:1 >"${BUILD}.out" 2>&1; then
-  fail 1 "update accepted an unsupported legacy expression"
-fi
-grep -q "VDEF made it into" "${BUILD}.out"
-report "update still rejects PREV(name)"
+$RRDTOOL update "${BUILD}-restored.rrd" 1000000060:1 1000000120:3
+report "update a file with PREV(name)"
+$RRDTOOL lastupdate "${BUILD}-restored.rrd" | grep -qx '1000000120: 3 U'
+report "update stored the other data source"
 
 # restore copies <version> as it is; a short version still opens.
 $RRDTOOL create "${BUILD}.rrd" --start 1000000000 --step 300 \

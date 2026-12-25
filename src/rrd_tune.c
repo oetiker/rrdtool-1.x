@@ -311,6 +311,25 @@ int rrd_tune_r(
 	goto done;
     }
 
+    /* The file has this step already: nothing to do for --step. Without
+       another structural change, open the file again so that the other
+       options are written in place. */
+    if (opt_newstep > 0
+        && (unsigned long) opt_newstep == rrd.stat_head->pdp_step) {
+        opt_newstep = -1;
+        if (modify_argc == 0) {
+            rewrite = 0;
+            rrd_close(rrd_file);
+            rrd_free(&rrd);
+            rrd_init(&rrd);
+            rrd_file = rrd_open(in_filename, &rrd, RRD_READWRITE | RRD_LOCK |
+                                                   RRD_READAHEAD |
+                                                   RRD_READVALUES);
+            if (rrd_file == NULL)
+                goto done;
+        }
+    }
+
     /* Check the Holt-Winters options and the RRA#<index>:<name>=<value>
        arguments before anything changes in the file */
     if (tune_prepare(&rrd, argc, argv, longopts, &changes, &change_cnt,
@@ -535,7 +554,7 @@ int rrd_tune_r(
 
                 rpn_compact2str((rpn_cdefds_t *) &
                                 (rrd.ds_def[i].par[DS_cdef]), rrd.ds_def,
-                                &buffer);
+                                rrd.stat_head->ds_cnt, &buffer);
                 printf("DS[%s] typ: %s\tcdef: %s\n", rrd.ds_def[i].ds_nam,
                        rrd.ds_def[i].dst, buffer);
                 if (buffer) free(buffer);

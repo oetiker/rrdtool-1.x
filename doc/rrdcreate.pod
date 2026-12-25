@@ -253,9 +253,12 @@ names of data source listed previously in the create command. This is
 similar to the restriction that B<CDEF>s must refer only to B<DEF>s
 and B<CDEF>s previously defined in the same graph command.
 
-Older releases accepted PREV(I<name>) in a COMPUTE data source. You
-can still dump and restore these files. To resume updates, replace the
-unsupported expression in the XML dump before restoring it.
+Older releases accepted PREV(I<name>) in a COMPUTE data source, and some
+accepted TREND and PREDICT. B<update> stores I<UNKNOWN> for such a data
+source. It does the same if the expression refers to a data source that no
+longer exists, which B<info> and B<dump> show as C<MISSING_DS(>I<index>C<)>.
+To repair the data source, correct its expression in the XML dump and
+restore it, or delete it with B<rrdtool tune> C<DEL:>I<ds-name>.
 
 When pre-filling the new B<RRD> file using one or more source B<RRD>s, the DS specification
 may hold an optional mapping after the DS name. This takes the form of an

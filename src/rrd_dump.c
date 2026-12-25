@@ -168,7 +168,7 @@ int rrd_dump_cb_r(
             char     *str = NULL;
 
             rpn_compact2str((rpn_cdefds_t *) &(rrd.ds_def[i].par[DS_cdef]),
-                rrd.ds_def, &str);
+                rrd.ds_def, rrd.stat_head->ds_cnt, &str);
 
             //Splitting into 3 writes to avoid allocating memory
             //This is better compared to snprintf as str may be of arbitrary size

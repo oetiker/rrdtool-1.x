@@ -1,0 +1,78 @@
+#!/bin/bash
+
+. "$(dirname "$0")/functions"
+
+# From 1.5.0 to 1.11.0 the example in rrdcreate.pod gave DEVPREDICT and
+# FAILURES the number of the DEVPREDICT RRA (5) instead of DEVSEASONAL (4).
+# Files made from it exist, so create, update, restore and tune must accept
+# such links and store the values they always stored.
+[ -n "$RRDCACHED_ADDRESS" ] && exit 77
+
+# create derives the first row of the seasonal RRAs from the file name, so
+# use the same relative name everywhere.
+cd "$BUILDDIR" || fail $? cd
+N=$(basename "$0")
+rm -f "$N"*.rrd "$N"*.xml
+START=1300000000
+
+$RRDTOOL create "$N.rrd" --start $START --step 5m \
+  DS:ifOutOctets:COUNTER:30m:0:125000000 \
+  RRA:AVERAGE:0.5:1:2016 \
+  RRA:HWPREDICT:5d:0.1:0.0035:1d:3 \
+  RRA:SEASONAL:1d:0.1:2 \
+  RRA:DEVSEASONAL:1d:0.1:2 \
+  RRA:DEVPREDICT:5d:5 \
+  RRA:FAILURES:1d:7:9:5
+report "create with the old manual example"
+
+updates=()
+count=0
+for ((k = 1; k <= 700; k++)); do
+  count=$((count + 300 * (k * 37 % 101)))
+  updates+=("$((START + 300 * k)):$count")
+done
+$RRDTOOL update "$N.rrd" "${updates[@]}"
+report "700 updates"
+$RRDTOOL dump "$N.rrd" >"$N-1.xml"
+report dump
+
+# The reference comes from rrdtool before the links were checked: the dump
+# without comments, init_flag (random) and unknown rows, and of the rows
+# every 20th.
+perl -ne 's/<!--.*?-->//g; next if /init_flag|<row><v>NaN|^\s*$/;
+  next if /<row>/ && ++$n % 20; s/\s+//g; print "$_\n"' "$N-1.xml" |
+  $DIFF9 "$BASEDIR/hw-manual-example.ref" -
+report "the stored values are those of earlier releases"
+
+$RRDTOOL restore "$N-1.xml" "$N-restored.rrd"
+report restore
+$RRDTOOL dump "$N-restored.rrd" >"$N-2.xml"
+cmp "$N-1.xml" "$N-2.xml"
+report "restore keeps the file"
+$RRDTOOL update "$N-restored.rrd" $((START + 300 * 701)):$count
+report "update the restored file"
+
+cp "$N.rrd" "$N-tuned.rrd" || fail $? copy
+$RRDTOOL tune "$N-tuned.rrd" DS:new:GAUGE:600:U:U
+report "tune adds a DS"
+$RRDTOOL update "$N-tuned.rrd" $((START + 300 * 701)):$count:1
+report "update with the added DS"
+
+$RRDTOOL tune "$N.rrd" 'RRA#0:+10'
+report "tune adds rows"
+$RRDTOOL dump "$N.rrd" >"$N-2.xml" || fail $? dump
+# only the size of the first RRA changes
+$DIFF <(sed '1,/<\/rra>/d' "$N-1.xml") <(sed '1,/<\/rra>/d' "$N-2.xml")
+report "the Holt-Winters RRAs stay as they are"
+
+# Deleting an RRA in front renumbers odd links like all others.
+$RRDTOOL tune "$N.rrd" DELRRA:0
+report "tune deletes the first RRA"
+links=$($RRDTOOL dump "$N.rrd" |
+  sed -n 's/.*<dependent_rra_idx>\(.*\)<.dependent_rra_idx>.*/\1/p' | tr '\n' ' ')
+[ "$links" = "1 0 0 3 3 " ]
+report -s $? "renumbered links: $links"
+$RRDTOOL update "$N.rrd" $((START + 300 * 701)):$count
+report "update after the deletion"
+
+rm -f "$N"*.rrd "$N"*.xml
