@@ -21,4 +21,9 @@ ok "reject unrepresentable update times"
 $RRDTOOL update "${BUILD}.rrd" 900000060.5:1 900000060.75:2 900000060.999999:3
 report "fractional update times still work"
 
+$RRDTOOL update --skip-past-updates "${BUILD}.rrd" -- -5e9:1 900000120:4
+report "--skip-past-updates skips a time before 1970"
+[ "$($RRDTOOL last "${BUILD}.rrd")" = 900000120 ]
+report "the update after it is stored"
+
 rm -f "${BUILD}.rrd" "${BUILD}.out"

@@ -1496,7 +1496,8 @@ static int get_time_from_reading(
         if (!isfinite(tmp) || tmp < 0 ||
             tmp >= ldexp(1.0, sizeof(time_t) * CHAR_BIT - 1)) {
             rrd_set_error("update time is out of range");
-            return -1;
+            /* a time before 1970 is a past update for --skip-past-updates */
+            return tmp < 0 ? -2 : -1;
         }
         *current_time = floor(tmp);
         *current_time_usec = (long) ((tmp - (double) *current_time) * 1e6f);
