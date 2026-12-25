@@ -3,7 +3,7 @@ AM_CPPFLAGS = -I$(top_srcdir)/src -I$(top_builddir)/src
 script_tests = modify1 modify2 modify3 modify4 modify5 \
 	tune1 tune2 tune-per-rra tune-value-parse number-special-values graph1 graph2 graph-missing-ds rpn1 \
 	rpn2 rrdcreate dump-restore create-with-source-1 create-with-source-2 \
-	create-with-source-3 create-with-source-4 create-with-source-and-mapping-1 create-from-template-1 dcounter1 \
+	create-with-source-3 create-with-source-4 create-with-source-6 create-with-source-and-mapping-1 create-from-template-1 dcounter1 \
 	vformatter1 xport1 xport2 xport3 list1 \
 	pdp-calc1 graph3 graph4 graph5 graph6 graph7 info-cached1 xport4 epoch1 modify6 cached-path1 cached-lastupdate1 security-header-counts \
 	security-fetch-arithmetic security-fetch-daemon-arithmetic cached-sockpath1 cached-update1 info-cached2 graph-cairo-error \
@@ -144,6 +144,7 @@ endif
 endif
 
 script_tests += security-restore-zero-row-cnt security-restore-malformed-row
+script_tests += restore-unreadable-header
 EXTRA_DIST += security-restore-malformed-row.xml
 
 CLEANFILES += security-header-counts.out
@@ -169,6 +170,15 @@ TESTS += graph-security
 endif
 endif
 graph_security_SOURCES = test_graph_security.c
+if HAVE_STATIC_LIBRRD
+if BUILD_RRDGRAPH
+check_PROGRAMS += graph-arg-leak
+TESTS += graph-arg-leak
+endif
+endif
+graph_arg_leak_SOURCES = test_graph_arg_leak.c
+graph_arg_leak_LDFLAGS = -static
+graph_arg_leak_LDADD = ${top_builddir}/src/librrd.la
 # Exercise internal graph functions that are not exported by the shared library.
 graph_security_LDFLAGS = -static
 graph_security_LDADD = ${top_builddir}/src/librrd.la
