@@ -101,6 +101,9 @@ static int tune_apply(
 static int is_rra_param_arg(
     const char *arg);
 
+static void require_version4(
+    rrd_t *rrd);
+
 int rrd_tune(
     int argc,
     const char **argv)
@@ -757,11 +760,8 @@ static int tune_apply(
     unsigned long i;
 
     if (param->kind != TUNE_WINDOW) {
-        if (param->kind == TUNE_HW_SMOOTH
-            && atoi(rrd->stat_head->version) < atoi(RRD_VERSION4)) {
-            /* smoothing_window causes Version 4 */
-            strcpy(rrd->stat_head->version, RRD_VERSION4);
-        }
+        if (param->kind == TUNE_HW_SMOOTH)
+            require_version4(rrd);  /* smoothing_window causes Version 4 */
         rrd->rra_def[rra_idx].par[param->par].u_val = change->value.u_val;
         return 0;
     }
@@ -774,6 +774,32 @@ static int tune_apply(
             return -1;
     }
     return 0;
+}
+
+/* Version 3 files smooth every SEASONAL and DEVSEASONAL RRA with a
+   window of 0.05 and ignore the stored value, which may be anything (a
+   restored version 3 dump stores 0, which version 4 reads as "no
+   smoothing").  When a smoothing window lifts a file to version 4, store
+   0.05 in all of them, so the RRAs the option does not name keep
+   smoothing as before. */
+static void require_version4(
+    rrd_t *rrd)
+{
+    unsigned long i;
+
+    if (atoi(rrd->stat_head->version) >= atoi(RRD_VERSION4))
+        return;
+    for (i = 0; i < rrd->stat_head->rra_cnt; i++) {
+        switch (rrd_cf_conv(rrd->rra_def[i].cf_nam)) {
+        case CF_SEASONAL:
+        case CF_DEVSEASONAL:
+            rrd->rra_def[i].par[RRA_seasonal_smoothing_window].u_val = 0.05;
+            break;
+        default:
+            break;
+        }
+    }
+    strcpy(rrd->stat_head->version, RRD_VERSION4);
 }
 
 /* Is arg RRA#<index>:<name>=<value>?  RRA#<index>:[+-=]<rows> is not;
