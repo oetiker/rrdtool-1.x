@@ -2139,6 +2139,7 @@ static int handle_request_fetch_parse(
     if (!check_file_access(parsed->file, sock)) {
         send_response(sock, RESP_ERR, "%s: %s\n", parsed->file,
                       rrd_strerror(EACCES));
+        free(parsed->file);
         return -1;      /* failure */
     }
 
@@ -2147,6 +2148,7 @@ static int handle_request_fetch_parse(
         send_response(sock, RESP_ERR,
                       "flush_file (%s) failed with status %i.\n",
                       parsed->file, status);
+        free(parsed->file);
         return status;
     }
 
@@ -2164,6 +2166,7 @@ static int handle_request_fetch_parse(
             send_response(sock, RESP_ERR,
                           "Cannot parse start time `%s': Only simple integers are allowed.\n",
                           start_str);
+            free(parsed->file);
             return -1;
         }
 
@@ -2187,6 +2190,7 @@ static int handle_request_fetch_parse(
             send_response(sock, RESP_ERR,
                           "Cannot parse end time `%s': Only simple integers are allowed.\n",
                           end_str);
+            free(parsed->file);
             return -1;
         }
 
@@ -2198,7 +2202,26 @@ static int handle_request_fetch_parse(
         parsed->end_tm = t;
     }
 
+    /* An optional "step=<seconds>" right after start and end asks for that
+     * resolution, as 'rrdtool fetch -r' does; without it, -1 lets
+     * rrd_fetch_r() use the finest RRA. A DS name cannot contain '=', so
+     * an older daemon rejects it as an unknown column ("field step=...
+     * not found"), and rrd_client_fetch_r2() then retries without it. */
     parsed->step = -1;
+    if (buffer_size > 0 && strncmp(buffer, "step=", 5) == 0) {
+        char     *field = buffer;
+        unsigned long value = 0;
+
+        if (buffer_get_field(&buffer, &buffer_size, &field) != 0
+            || rrd_scaled_duration(field + 5, 1, &value) != NULL
+            || value > LONG_MAX) {
+            send_response(sock, RESP_ERR, "Invalid step option `%s'\n",
+                          field);
+            free(parsed->file);
+            return -1;
+        }
+        parsed->step = value;
+    }
     parsed->ds_cnt = 0;
     parsed->ds_namv = NULL;
     parsed->data = NULL;
@@ -2209,6 +2232,7 @@ static int handle_request_fetch_parse(
     if (status != 0) {
         send_response(sock, RESP_ERR,
                       "rrd_fetch_r failed: %s\n", rrd_get_error());
+        free(parsed->file);
         return -1;
     }
 
@@ -2250,10 +2274,10 @@ static int handle_request_fetch_parse(
                 }
             }
             if (found >= parsed->ds_cnt) {
-                free_fetch_parsed(parsed);
                 send_response(sock, RESP_ERR,
                               "field %s not found in %s\n",
                               field, parsed->file);
+                free_fetch_parsed(parsed);
                 return -1;
             }
             for (i = 0; i < parsed->field_cnt; i++) {
@@ -3303,14 +3327,19 @@ static command_t list_of_commands[] = { /* {{{ */
      "FETCH",
      handle_request_fetch,
      CMD_CONTEXT_CLIENT,
-     "FETCH <file> <CF> [<start> [<end>] [<column>...]]\n",
-     "The 'FETCH' can be used by the client to retrieve values from an RRD file.\n"},
+     "FETCH <file> <CF> [<start> [<end>] [step=<seconds>] [<column>...]]\n",
+     "The 'FETCH' can be used by the client to retrieve values from an RRD file.\n"
+     "step=<seconds> asks for that resolution, as 'rrdtool fetch -r' does;\n"
+     "without it the finest RRA covering the range is used. The columns, if\n"
+     "given, limit the reply to those data sources, in that order.\n"},
     {
      "FETCHBIN",
      handle_request_fetchbin,
      CMD_CONTEXT_CLIENT,
-     "FETCHBIN <file> <CF> [<start> [<end>] [<column>...]]\n",
-     "The 'FETCHBIN' can be used by the client to retrieve values from an RRD file.\n"},
+     "FETCHBIN <file> <CF> [<start> [<end>] [step=<seconds>] [<column>...]]\n",
+     "The 'FETCHBIN' can be used by the client to retrieve values from an RRD file.\n"
+     "It takes the same arguments as FETCH and returns each column as one\n"
+     "block of native doubles instead of text.\n"},
     {
      "INFO",
      handle_request_info,
@@ -3647,15 +3676,13 @@ static void journal_new_file(
 
     gettimeofday(&now, NULL);
     /* this format assures that the files sort in strcmp() order */
-    new_file =
-        malloc(strlen(journal_dir) + 1 + strlen(JOURNAL_BASE) + 1 + 10 + 1 +
-               6 + 1);
-    if (new_file == NULL) {
+    if (asprintf(&new_file, "%s/%s.%010lld.%06d",
+                 journal_dir, JOURNAL_BASE, (long long) now.tv_sec,
+                 (int) now.tv_usec) < 0) {
+        new_file = NULL;
         RRDD_LOG(LOG_CRIT, "Out of memory.");
         goto error;
     }
-    sprintf(new_file, "%s/%s.%010d.%06d",
-            journal_dir, JOURNAL_BASE, (int) now.tv_sec, (int) now.tv_usec);
 
     new_fd = open(new_file, O_WRONLY | O_CREAT | O_APPEND,
                   S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
@@ -3885,6 +3912,19 @@ static int journal_sort(
     return strcmp(*jn1, *jn2);
 }
 
+/* Is this a file journal_new_file() or the transition code in
+ * journal_init() has named: rrd.journal.<sec>.<usec> or rrd.journal.000N? */
+static int is_journal_file_name(
+    const char *name)
+{
+    size_t    base_len = strlen(JOURNAL_BASE);
+
+    if (strncmp(name, JOURNAL_BASE ".", base_len + 1) != 0)
+        return 0;
+    name += base_len + 1;
+    return *name != '\0' && name[strspn(name, ".0123456789")] == '\0';
+}
+
 static void journal_init(
     void)
 {                       /* {{{ */
@@ -3938,14 +3978,28 @@ static void journal_init(
         goto done;
     }
     while ((dent = readdir(dir)) != NULL) {
-        /* looks like a journal file? */
+        char     *file;
+        int       added;
+
         if (strncmp(dent->d_name, JOURNAL_BASE, strlen(JOURNAL_BASE)))
             continue;
+        if (!is_journal_file_name(dent->d_name)) {
+            RRDD_LOG(LOG_WARNING,
+                     "journal_init: ignoring %s, not a journal file name",
+                     dent->d_name);
+            continue;
+        }
 
-        sprintf(path, "%s/%s", journal_dir, dent->d_name);
-
-        if (!rrd_add_strdup
-            (&journal_cur->files, &journal_cur->files_num, path)) {
+        /* others can create files here, so the name can have any length */
+        if (asprintf(&file, "%s/%s", journal_dir, dent->d_name) < 0) {
+            RRDD_LOG(LOG_CRIT, "journal_init: cannot add journal file %s!",
+                     dent->d_name);
+            break;
+        }
+        added = rrd_add_strdup(&journal_cur->files, &journal_cur->files_num,
+                               file);
+        free(file);
+        if (!added) {
             RRDD_LOG(LOG_CRIT, "journal_init: cannot add journal file %s!",
                      dent->d_name);
             break;
