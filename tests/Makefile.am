@@ -168,7 +168,9 @@ script_tests += security-compute-ds security-header-fields
 script_tests += security-time-fields tune-reopen
 if BUILD_RRDRESTORE
 script_tests += security-hw-dependencies rrd-open-compat compat-released-tune
+script_tests += hw-manual-example
 endif
+EXTRA_DIST += hw-manual-example.ref
 EXTRA_DIST += compat-released-tune-step.bin compat-released-tune-hw.bin
 CLEANFILES += tune-reopen-partner.out tune-reopen-compute.out \
 	compat-released-tune.out

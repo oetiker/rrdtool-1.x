@@ -38,7 +38,7 @@ report dump
 
 # The reference comes from rrdtool before the links were checked: the dump
 # without comments, init_flag (random) and unknown rows, and of the rows
-# every 20th.
+# every 20th. $DIFF9 rounds the new values to 7 digits, so the reference has 7.
 perl -ne 's/<!--.*?-->//g; next if /init_flag|<row><v>NaN|^\s*$/;
   next if /<row>/ && ++$n % 20; s/\s+//g; print "$_\n"' "$N-1.xml" |
   $DIFF9 "$BASEDIR/hw-manual-example.ref" -

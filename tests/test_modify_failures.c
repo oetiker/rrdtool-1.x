@@ -44,7 +44,8 @@ int main(void)
     out.stat_head = &out_head;
 
     /* A reference to a DS the file does not have is left alone here:
-     * rrd_open refuses such a program before modify sees it. */
+     * released tune left such programs behind, and update stores UNKNOWN
+     * for them (rpn_compact_usable). */
     for (i = 0; i < sizeof(refs) / sizeof(refs[0]); i++) {
         program[0].val = refs[i];
         out_head.ds_cnt = 0;

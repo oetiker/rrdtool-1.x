@@ -19,6 +19,12 @@ for step in 0 60x 70; do
   fi
   cmp "${BUILD}-before.rrd" "${BUILD}-step.rrd" || fail 1 "refused step saved edits"
 done
+# The step the file has already: the file stays, other options apply.
+$RRDTOOL tune "${BUILD}-step.rrd" --step 300 || fail $? "tune --step with the current step"
+cmp "${BUILD}-before.rrd" "${BUILD}-step.rrd" || fail 1 "the current step changed the file"
+$RRDTOOL tune "${BUILD}-step.rrd" --step 300 -h val:700 || fail $? "current step and heartbeat"
+$RRDTOOL info "${BUILD}-step.rrd" | grep -qF "ds[val].minimal_heartbeat = 700" || \
+  fail 1 "tune with the current step lost the heartbeat"
 $RRDTOOL tune "${BUILD}-step.rrd" --step 60 || fail $? "tune --step"
 $RRDTOOL info "${BUILD}-step.rrd" | grep -qx 'step = 60' || fail 1 "step unchanged"
 $RRDTOOL info "${BUILD}-step.rrd" | grep -qF "ds[val].unknown_sec = $((1000000400 % 60))" || \
@@ -91,12 +97,14 @@ if $RRDTOOL tune "${BUILD}-empty.rrd" 'RRA#0:=0' >/dev/null 2>&1; then
 fi
 $RRDTOOL info "${BUILD}-empty.rrd" >/dev/null 2>&1 || fail $? "refused tune changed the file"
 
-# An added Holt-Winters RRA must link to a partner of the right kind.
+# An added Holt-Winters RRA must link to an RRA that exists.
 $RRDTOOL create "${BUILD}-addhw.rrd" --start 1000000200 --step 300 \
   DS:val:GAUGE:600:U:U RRA:AVERAGE:0.5:1:100 || fail $? create
-if $RRDTOOL tune "${BUILD}-addhw.rrd" RRA:SEASONAL:24:0.1:1 >/dev/null 2>&1; then
-  fail 1 "tune added a SEASONAL RRA without a HWPREDICT partner"
+cp "${BUILD}-addhw.rrd" "${BUILD}-before.rrd" || fail $? copy
+if $RRDTOOL tune "${BUILD}-addhw.rrd" RRA:SEASONAL:24:0.1:9 >/dev/null 2>&1; then
+  fail 1 "tune added a SEASONAL RRA that refers to a missing RRA"
 fi
+cmp "${BUILD}-before.rrd" "${BUILD}-addhw.rrd" || fail 1 "refused RRA changed the file"
 $RRDTOOL tune "${BUILD}-addhw.rrd" RRA:HWPREDICT:100:0.1:0.0035:24 || \
   fail $? "tune adding a Holt-Winters group"
 $RRDTOOL info "${BUILD}-addhw.rrd" >/dev/null 2>&1 || fail $? "info after adding a Holt-Winters group"

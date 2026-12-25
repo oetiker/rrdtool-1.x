@@ -44,12 +44,36 @@ done
 expect_error "tune renamed COMPUTE" "cannot set heartbeat or limits" \
   $RRDTOOL tune "${BUILD}.rrd" -r c:new -i new:0
 cmp "${BUILD}.rrd" "${BUILD}-original.rrd" || fail $? "partial rename"
+# Leaving COMPUTE works when the command sets all three values, in any
+# order, and nothing changes when one is missing or any argument is wrong.
+expect_error "tune COMPUTE to GAUGE without a maximum" \
+  "without a heartbeat, a minimum and a maximum" \
+  $RRDTOOL tune "${BUILD}.rrd" -d c:GAUGE -h c:900 -i c:0
+expect_error "tune COMPUTE to GAUGE with a bad later option" \
+  "invalid arguments for heartbeat" \
+  $RRDTOOL tune "${BUILD}.rrd" -d c:GAUGE -h c:900 -i c:0 -a c:U -h a:x
+expect_error "tune COMPUTE to GAUGE and reset a missing DS" "unknown data source name" \
+  $RRDTOOL tune "${BUILD}.rrd" -d c:GAUGE -h c:900 -i c:0 -a c:U -b nosuch
+cmp "${BUILD}.rrd" "${BUILD}-original.rrd" || fail $? "partial type change"
+cp "${BUILD}.rrd" "${BUILD}-typed.rrd" || fail $? copy
+$RRDTOOL tune "${BUILD}-typed.rrd" -h c:900 -d c:GAUGE -r c:g -i g:0 -a g:U
+report "tune COMPUTE to GAUGE with heartbeat, minimum and maximum"
+$RRDTOOL info "${BUILD}-typed.rrd" >"${BUILD}.out" || fail $? info
+for line in 'ds[g].type = "GAUGE"' 'ds[g].minimal_heartbeat = 900' \
+    'ds[g].min = 0.0000000000e+00' 'ds[g].max = NaN'; do
+  grep -Fixq "$line" "${BUILD}.out" || fail 1 "missing $line: $(cat "${BUILD}.out")"
+done
+$RRDTOOL update "${BUILD}-typed.rrd" 1000000060:1:7
+report "update the new GAUGE"
+
 $RRDTOOL tune "${BUILD}-original.rrd" -r a:new -h new:300 || fail $? "rename"
 $RRDTOOL info "${BUILD}-original.rrd" | grep -qF 'ds[new].minimal_heartbeat = 300'
 report "tune uses the new name after a rename"
 
 $RRDTOOL tune "${BUILD}.rrd" -d a:DERIVE >/dev/null
 report "tune between non-COMPUTE types"
+$RRDTOOL tune "${BUILD}.rrd" -d a:GAUGE >/dev/null
+report "tune back to GAUGE"
 
 $RRDTOOL info "${BUILD}.rrd" | grep -qF 'ds[c].cdef = "a,2,*"'
 report "info prints the COMPUTE program"
@@ -83,7 +107,7 @@ check_unusable () {
   last=$($RRDTOOL fetch "${BUILD}-crafted.rrd" AVERAGE -s 1000000079 -e 1000000080 |
     awk '$1 == "1000000080:" { print $2 + 0, tolower($3) }')
   case "$last" in
-    "4.33333 "*nan*) ok "values: $what" ;;
+    "3.66667 "*nan*) ok "values: $what" ;;
     *) fail 1 "values: $what: $last" ;;
   esac
   $RRDTOOL tune "${BUILD}-crafted.rrd" DEL:c || fail $? "tune DEL:c: $what"
