@@ -82,7 +82,8 @@ noinst_HEADERS = \
 	fnv.h rrd_graph.h \
 	rrd_is_thread_safe.h \
 	rrd_modify.h rrd_update.h rrd_config.h \
-	quicksort.h
+	quicksort.h \
+	rrd_cli_json.h
 
 if BUILD_LIBDBI
 RRD_C_FILES += rrd_fetch_libdbi.c
@@ -147,7 +148,7 @@ rrdcgi_LDADD	= librrd.la librrdupd.la
 rrdupdate_SOURCES = rrdupdate.c
 rrdupdate_LDADD	  = librrdupd.la
 
-rrdtool_SOURCES = rrd_tool.c rrd_cli_verify.c rrd_cli.h
+rrdtool_SOURCES = rrd_tool.c rrd_cli_json.c rrd_cli_verify.c rrd_cli.h
 rrdtool_DEPENDENCIES = librrd.la
 rrdtool_LDADD	= librrd.la
 

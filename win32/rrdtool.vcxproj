@@ -354,11 +354,13 @@ copy $(ProjectDir)\..\contrib-x64\bin\zlib1.dll "$(TargetDir)"\
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\src\rrd_tool.c" />
+    <ClCompile Include="..\src\rrd_cli_json.c" />
     <ClCompile Include="..\src\rrd_cli_verify.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="rrd_config.h" />
     <ClInclude Include="..\src\rrd_tool.h" />
+    <ClInclude Include="..\src\rrd_cli_json.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="librrd-8.vcxproj">
