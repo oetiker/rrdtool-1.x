@@ -20,6 +20,7 @@
 /tune-legacy-aberrant
 /client-header-standalone
 /rrd-client-api
+/client-response-parsing
 /rrd-fetch-r2
 
 # scratch output of the tests (removed by make clean)
