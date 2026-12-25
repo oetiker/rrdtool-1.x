@@ -138,6 +138,25 @@ int main(
     free(ds_names);
     free(data);
 
+    {
+        const char *cols[] = { "a" };
+
+        fstart = start;
+        fend = start + 600;
+        step = 300;
+        ds_names = NULL;
+        data = NULL;
+        check(rrd_client_fetch_r2(client, file, "AVERAGE", &fstart, &fend,
+                                  &step, 1, cols, &ds_num, &ds_names,
+                                  &data) == 0
+              && step == 300 && ds_num == 1
+              && strcmp(ds_names[0], "a") == 0, "rrd_client_fetch_r2");
+        for (i = 0; ds_names != NULL && i < ds_num; i++)
+            free(ds_names[i]);
+        free(ds_names);
+        free(data);
+    }
+
     list = rrd_client_list(client, 0, "/");
     check(list != NULL, "rrd_client_list");
     free(list);
