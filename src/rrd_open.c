@@ -421,13 +421,23 @@ rrd_file_t *rrd_open(
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                     NULL, dwCreationDisposition, FILE_ATTRIBUTE_NORMAL, NULL);
     if (handle == INVALID_HANDLE_VALUE) {
-        LPVOID    lpMsgBuf = NULL;
+        DWORD     err = GetLastError();
+        LPSTR     lpMsgBuf = NULL;
+        DWORD     len =
+            FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER |
+                           FORMAT_MESSAGE_FROM_SYSTEM |
+                           FORMAT_MESSAGE_IGNORE_INSERTS, NULL, err, 0,
+                           (LPSTR) & lpMsgBuf, 0, NULL);
 
-        FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER |
-                      FORMAT_MESSAGE_FROM_SYSTEM |
-                      FORMAT_MESSAGE_IGNORE_INSERTS, NULL, GetLastError(), 0,
-                      (LPTSTR) & lpMsgBuf, 0, NULL);
-        rrd_set_error("opening '%s': %s", file_name, (LPTSTR) lpMsgBuf);
+        /* The text ends with CR LF. In remote mode the error would then
+         * take two lines, and the caller expects one. */
+        while (len > 0 && strchr("\r\n ", lpMsgBuf[len - 1]) != NULL)
+            lpMsgBuf[--len] = '\0';
+        if (len > 0)
+            rrd_set_error("opening '%s': %s", file_name, lpMsgBuf);
+        else
+            rrd_set_error("opening '%s': Windows error %lu", file_name,
+                          (unsigned long) err);
         LocalFree(lpMsgBuf);
         goto out_free;
     }

@@ -14,6 +14,7 @@ TESTS = $(script_tests) compat-cloexec rrd-open-security tune-legacy-version tun
 
 script_tests += security-rrdcached-response-bounds
 script_tests += cached-recvline-eof
+script_tests += remote-open-error
 
 EXTRA_DIST = Makefile.am \
 	functions $(script_tests) \
