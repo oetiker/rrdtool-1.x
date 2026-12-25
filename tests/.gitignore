@@ -16,6 +16,7 @@
 /tune-legacy-version
 /tune-daemon-error
 /tune-legacy-aberrant
+/rrd-client-reconnect
 /client-header-standalone
 /rrd-client-api
 
