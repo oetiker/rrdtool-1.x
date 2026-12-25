@@ -15,9 +15,11 @@ function unknown_sec {
 	$RRDTOOL dump $1 | sed -n 's,.*<unknown_sec> *\([0-9]*\) *</unknown_sec>.*,\1,p'
 }
 
-# values FILE RESOLUTION END: the known values of the archive
+# values FILE RESOLUTION END: the known values of the archive; Windows may
+# print the exponent with three digits
 function values {
-	$RRDTOOL fetch $1 AVERAGE -r $2 -s 1000000200 -e $3 | sed -n 's/^[0-9]*: //p' | grep -v nan
+	$RRDTOOL fetch $1 AVERAGE -r $2 -s 1000000200 -e $3 | tr -d '\r' \
+		| sed -n -e 's/e\([-+]\)0\([0-9][0-9]\)$/e\1\2/' -e 's/^[0-9]*: //p' | grep -v nan
 }
 
 # 200 of the first 250 seconds of the 300 second PDP are unknown
