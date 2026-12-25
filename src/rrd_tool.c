@@ -18,6 +18,7 @@
 #include "rrd_xport.h"
 #include "rrd_i18n.h"
 #include "rrd_client.h"
+#include "rrd_cli_json.h"
 #include "rrd_cli.h"
 
 #include <locale.h>
@@ -90,7 +91,7 @@ static void PrintUsage(
 
     const char *help_info =
         N_("* info - returns the configuration and status of the RRD\n\n"
-           "\trrdtool info [--daemon|-d <addr> [--noflush|-F]] filename.rrd\n");
+           "\trrdtool info [--json] [--daemon|-d <addr> [--noflush|-F]] filename.rrd\n");
 
     const char *help_verify =
         N_("* verify - check the integrity of an RRD without changing it\n\n"
@@ -112,7 +113,7 @@ static void PrintUsage(
         N_("* lastupdate - returns the most recent datum stored for\n"
            "  each DS in an RRD\n\n"
            "\trrdtool lastupdate filename.rrd\n"
-           "\t\t[--daemon|-d address]\n");
+           "\t\t[--daemon|-d address] [--json]\n");
 
     const char *help_first =
         N_("* first - show first update time for RRA within an RRD\n\n"
@@ -143,7 +144,8 @@ static void PrintUsage(
            "\trrdtool fetch filename.rrd CF\n"
            "\t\t[-r|--resolution resolution]\n"
            "\t\t[-s|--start start] [-e|--end end]\n"
-           "\t\t[-a|--align-start]\n" "\t\t[-d|--daemon <address>]\n");
+           "\t\t[-a|--align-start]\n"
+           "\t\t[-d|--daemon <address>] [--json]\n");
 
     const char *help_flushcached =
         N_("* flushcached - flush cached data out to an RRD file\n\n"
@@ -719,7 +721,9 @@ static int HandleInputLine(
         return 0;
     }
 
-    if (strcmp("create", argv[1]) == 0)
+    if (rrd_cli_json(argc - 1, &argv[1])) {
+        /* the command had the option --json and is done */
+    } else if (strcmp("create", argv[1]) == 0)
         rrd_create(argc - 1, &argv[1]);
     else if (strcmp("dump", argv[1]) == 0)
         rrd_dump(argc - 1, &argv[1]);
