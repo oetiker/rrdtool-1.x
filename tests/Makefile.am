@@ -18,6 +18,7 @@ script_tests += cached-recvline-eof
 script_tests += verify
 script_tests += remote-open-error
 script_tests += list-symlink-loop
+script_tests += tune-delrra-data
 
 EXTRA_DIST = Makefile.am \
 	functions $(script_tests) \

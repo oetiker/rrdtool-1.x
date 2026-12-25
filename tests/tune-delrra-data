@@ -1,0 +1,72 @@
+#!/bin/bash
+
+# "rrdtool tune DELRRA:<index>" must not change the values of the RRAs that
+# stay.  It copied them from the wrong place when the deleted RRA was not the
+# last one: values were lost and the others appeared at wrong times.
+
+. $(dirname $0)/functions
+
+# tune is not routed through rrdcached (see tests/functions).
+[ -n "$RRDCACHED_ADDRESS" ] && exit 77
+
+# check everything, not just up to the first failure
+CONTINUE=yes
+
+B=$BUILDDIR/$(basename $0)
+trap 'RC=$?; rm -f "$B"-*.rrd "$B"-*.out; exit_checking_valgrind $RC' EXIT
+
+$RRDTOOL create $B-a.rrd --start 1000000000 --step 100 \
+	DS:x:GAUGE:200:U:U DS:y:GAUGE:200:U:U \
+	RRA:AVERAGE:0.5:1:5 RRA:MAX:0.5:1:4 RRA:MIN:0.5:1:7 RRA:LAST:0.5:2:3 \
+	|| fail $? create
+for i in 1 2 3 4 5 6 7 8 9; do
+	$RRDTOOL update $B-a.rrd $((1000000000 + i * 100)):$i:$((i * 10)) \
+		|| fail $? "update $i"
+done
+
+# rows FILE INDEX: times and values of one archive. Not with fetch, which
+# may answer from another archive after a deletion.
+rows() {
+	$RRDTOOL dump $1 | awk -v n=$2 '/<rra>/ { i++ } i == n + 1 && /<row>/'
+}
+
+# same FILE INDEX FILE INDEX: the two archives have the same rows
+same() {
+	rows $1 $2 > $B-1.out
+	rows $3 $4 > $B-2.out
+	[ -s $B-1.out ] && $DIFF $B-1.out $B-2.out
+}
+
+cp $B-a.rrd $B-b.rrd
+$RRDTOOL tune $B-b.rrd DELRRA:0
+report "delete the first RRA"
+same $B-a.rrd 1 $B-b.rrd 0 && same $B-a.rrd 2 $B-b.rrd 1 && same $B-a.rrd 3 $B-b.rrd 2
+report "the other RRAs keep their values"
+
+cp $B-a.rrd $B-b.rrd
+$RRDTOOL tune $B-b.rrd DELRRA:0 DELRRA:2
+report "delete two RRAs"
+same $B-a.rrd 1 $B-b.rrd 0 && same $B-a.rrd 3 $B-b.rrd 1
+report "the RRAs between and behind them keep their values"
+
+cp $B-a.rrd $B-b.rrd
+$RRDTOOL tune $B-b.rrd DEL:x DELRRA:1
+report "delete a DS and an RRA"
+rows $B-a.rrd 3 | sed 's,<row><v>[^<]*</v>,<row>,' > $B-1.out
+rows $B-b.rrd 2 > $B-2.out
+[ -s $B-1.out ] && $DIFF $B-1.out $B-2.out
+report "the other DS keeps its values"
+
+# the rows added to one RRA do not depend on the deletion of another one
+cp $B-a.rrd $B-b.rrd
+cp $B-a.rrd $B-c.rrd
+$RRDTOOL tune $B-b.rrd DELRRA:0 RRA#1:+3 RRA#3:+2
+report "delete an RRA and add rows to others"
+$RRDTOOL tune $B-c.rrd RRA#1:+3 RRA#3:+2
+report "only add the rows"
+same $B-c.rrd 1 $B-b.rrd 0 && same $B-c.rrd 2 $B-b.rrd 1 && same $B-c.rrd 3 $B-b.rrd 2
+report "both give the same rows"
+
+test "$FAILURES" -eq 0
+report "tune DELRRA ($FAILURES failed checks)"
+exit $(( FAILURES > 0 ))
