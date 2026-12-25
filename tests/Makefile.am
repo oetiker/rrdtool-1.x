@@ -14,6 +14,7 @@ TESTS = $(script_tests) compat-cloexec rrd-open-security tune-legacy-version tun
 
 script_tests += security-rrdcached-response-bounds
 script_tests += cached-recvline-eof
+script_tests += list-recursion-errors
 
 EXTRA_DIST = Makefile.am \
 	functions $(script_tests) \
@@ -51,7 +52,8 @@ check_PROGRAMS = \
 	tune-legacy-version \
 	tune-daemon-error \
 	tune-legacy-aberrant \
-	client-header-standalone
+	client-header-standalone \
+	list-oom
 
 # compile-only: includes nothing but the installed rrd_client.h
 client_header_standalone_SOURCES = test_client_header_standalone.c
@@ -76,6 +78,10 @@ tune_legacy_version_SOURCES = \
 
 tune_legacy_version_LDADD = \
 	${top_builddir}/src/librrd.la
+
+# helper for list-recursion-errors
+list_oom_SOURCES = test_list_oom.c
+list_oom_LDADD = ${top_builddir}/src/librrd.la
 
 tune_daemon_error_SOURCES = \
 	test_tune_daemon_error.c
