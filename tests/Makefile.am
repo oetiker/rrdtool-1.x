@@ -160,6 +160,15 @@ TESTS += graph-security
 endif
 endif
 graph_security_SOURCES = test_graph_security.c
+if HAVE_STATIC_LIBRRD
+if BUILD_RRDGRAPH
+check_PROGRAMS += graph-arg-leak
+TESTS += graph-arg-leak
+endif
+endif
+graph_arg_leak_SOURCES = test_graph_arg_leak.c
+graph_arg_leak_LDFLAGS = -static
+graph_arg_leak_LDADD = ${top_builddir}/src/librrd.la
 # Exercise internal graph functions that are not exported by the shared library.
 graph_security_LDFLAGS = -static
 graph_security_LDADD = ${top_builddir}/src/librrd.la
