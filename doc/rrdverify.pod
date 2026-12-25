@@ -1,0 +1,67 @@
+=head1 NAME
+
+rrdverify - check RRD integrity and inspect UNKNOWN data
+
+=head1 SYNOPSIS
+
+B<rrdtool> B<verify> [B<--diagnose-unknown>] [B<-->] I<file.rrd>
+
+=head1 DESCRIPTION
+
+B<verify> opens an RRD read-only and holds a read lock while it checks the
+structure of the file: the format version and the time of the last update,
+data source names, types and range limits, the operators and references of
+COMPUTE data sources, RRA types, time spans, current rows and xff, and the
+partners and parameters of Holt-Winters RRAs. Bytes after the last archive
+are reported as a size error. A current PDP with more unknown seconds than
+the step is reported as C<unknown_seconds>; B<tune> B<--step> of earlier
+releases could leave such a count.
+
+Each problem is one line on standard output with the file name, a short
+code and a description:
+
+ 'traffic.rrd': ds_range: DS 0 minimum exceeds its maximum
+
+If there are no problems, the output is
+
+ 'traffic.rrd': OK
+
+and the exit status is 0. Otherwise B<verify> ends with an error message and
+exit status 1, also when the file cannot be opened. UNKNOWN samples are
+normal RRD data and do not make a file invalid. B<verify> does not repair
+the file, and it says nothing about the accuracy of the measurements.
+
+B<verify> reads the file directly. It does not contact L<rrdcached>, so
+updates still waiting in the daemon are not part of the check.
+
+=head1 OPTIONS
+
+=over 4
+
+=item B<--diagnose-unknown>
+
+If the structure is valid, read all archive values and print how many are
+known, UNKNOWN and infinite for each data source in each RRA. Also show the
+latest input, the heartbeat, the range limits and the unknown seconds of the
+current PDP, and for ordinary consolidation functions the unknown PDPs of
+the current CDP and the xff.
+
+An RRD does not record why a sample is UNKNOWN. Explicit U input, heartbeat
+gaps, range limits, too few known PDPs, undefined COMPUTE results and
+Holt-Winters initialization are possible causes; the output shows the stored
+state and does not assign a cause to a sample.
+
+=item B<-->
+
+End of the options, for a file name that starts with a dash.
+
+=back
+
+=head1 EXAMPLES
+
+ rrdtool verify traffic.rrd
+ rrdtool verify --diagnose-unknown traffic.rrd
+
+=head1 SEE ALSO
+
+L<rrdtool>, L<rrdinfo>, L<rrddump>, L<rrdfetch>

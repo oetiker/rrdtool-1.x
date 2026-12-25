@@ -16,6 +16,7 @@ TESTS = $(script_tests) compat-cloexec rrd-open-security tune-legacy-version tun
 script_tests += security-rrdcached-response-bounds
 script_tests += cached-recvline-eof
 script_tests += json-output cached-json-output
+script_tests += verify
 script_tests += remote-open-error
 script_tests += list-symlink-loop
 
@@ -147,6 +148,7 @@ endif
 script_tests += security-restore-zero-row-cnt security-restore-malformed-row
 script_tests += restore-unreadable-header
 EXTRA_DIST += security-restore-malformed-row.xml
+EXTRA_DIST += test_verify.py
 
 CLEANFILES += security-header-counts.out
 CLEANFILES += cached/*.rrd modify6-testbefore.dump modify6-testafter.dump \
@@ -170,6 +172,13 @@ check_PROGRAMS += graph-security
 TESTS += graph-security
 endif
 endif
+if HAVE_STATIC_LIBRRD
+check_PROGRAMS += verify-failures
+TESTS += verify-failures
+endif
+verify_failures_SOURCES = test_verify_failures.c
+verify_failures_LDFLAGS = -static
+verify_failures_LDADD = ${top_builddir}/src/librrd.la
 graph_security_SOURCES = test_graph_security.c
 if HAVE_STATIC_LIBRRD
 if BUILD_RRDGRAPH
