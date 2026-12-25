@@ -14,6 +14,7 @@ TESTS = $(script_tests) compat-cloexec rrd-open-security tune-legacy-version tun
 
 script_tests += security-rrdcached-response-bounds
 script_tests += cached-recvline-eof
+script_tests += verify
 
 EXTRA_DIST = Makefile.am \
 	functions $(script_tests) \
@@ -135,6 +136,7 @@ endif
 
 script_tests += security-restore-zero-row-cnt security-restore-malformed-row
 EXTRA_DIST += security-restore-malformed-row.xml
+EXTRA_DIST += test_verify.py
 
 CLEANFILES += security-header-counts.out
 CLEANFILES += cached/*.rrd modify6-testbefore.dump modify6-testafter.dump \
@@ -158,6 +160,13 @@ check_PROGRAMS += graph-security
 TESTS += graph-security
 endif
 endif
+if HAVE_STATIC_LIBRRD
+check_PROGRAMS += verify-failures
+TESTS += verify-failures
+endif
+verify_failures_SOURCES = test_verify_failures.c
+verify_failures_LDFLAGS = -static
+verify_failures_LDADD = ${top_builddir}/src/librrd.la
 graph_security_SOURCES = test_graph_security.c
 # Exercise internal graph functions that are not exported by the shared library.
 graph_security_LDFLAGS = -static

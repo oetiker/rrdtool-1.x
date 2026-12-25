@@ -99,6 +99,11 @@ for each datum in the most recent update. Check L<rrdlastupdate>.
 
 Get information about an RRD. Check L<rrdinfo>.
 
+=item B<verify>
+
+Check the integrity of an RRD without changing it, and count its UNKNOWN
+values. Check L<rrdverify>.
+
 =item B<resize>
 
 Change the size of individual RRAs. This is dangerous! Check L<rrdresize>.
