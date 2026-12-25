@@ -230,6 +230,7 @@ int rrd_tune_r(
     char      dst[DST_SIZE];
     int       rc = -1;
     int       opt_newstep = -1;
+    int       cdp_prep_changed = 0;
     rrd_file_t *rrd_file = NULL;
     char      double_str[ 41 ] = {0};
     struct optparse_long longopts[] = {
@@ -425,6 +426,8 @@ int rrd_tune_r(
         case 'v':
             if (tune_option(&rrd, tune_option_param(opt), options.optarg, 1))
                 goto done;
+            if (opt == 'f' || opt == 'w')
+                cdp_prep_changed = 1;
             break;
         case 'b':
             if (sscanf(options.optarg, DS_NAM_FMT, ds_nam) != 1) {
@@ -461,6 +464,8 @@ int rrd_tune_r(
     for (change = 0; change < change_cnt; change++) {
         if (tune_apply(&rrd, &changes[change]) != 0)
             goto done;
+        if (changes[change].param->kind == TUNE_WINDOW)
+            cdp_prep_changed = 1;
     }
     optcnt += change_cnt;
 
@@ -482,6 +487,25 @@ int rrd_tune_r(
             rrd_write(rrd_file, rrd.live_head, sizeof(live_head_t));
         rrd_write(rrd_file, rrd.pdp_prep,
                   sizeof(pdp_prep_t) * rrd.stat_head->ds_cnt);
+    }
+    if (cdp_prep_changed) {
+        /* --window-length and --failure-threshold erase the FAILURES
+           history in cdp_prep.  With mmap that is the file itself;
+           without mmap the change only exists in memory.  cdp_prep sits
+           right before rra_ptr at the end of the header. */
+        size_t    cdp_size = sizeof(cdp_prep_t) * rrd.stat_head->rra_cnt
+            * rrd.stat_head->ds_cnt;
+        off_t     cdp_start = rrd_file->header_len - cdp_size
+            - sizeof(rra_ptr_t) * rrd.stat_head->rra_cnt;
+
+        if (rrd_seek(rrd_file, cdp_start, SEEK_SET) != 0
+            || rrd_write(rrd_file, rrd.cdp_prep, cdp_size)
+            != (ssize_t) cdp_size) {
+            if (!rrd_test_error())
+                rrd_set_error("writing cdp_prep of '%s' failed",
+                              in_filename);
+            goto done;
+        }
     }
     
     if (options.optind >= options.argc) {
