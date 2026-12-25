@@ -541,8 +541,69 @@ the mapping, for example:
 
 (or, narrower, a local policy module that allows C<rrdcached_t
 rrdcached_var_run_t:file map>: the boolean lets every confined domain map
-files, not only rrdcached). Do the same for a B<-b> directory elsewhere, with the type your other
-programs need there.
+files, not only rrdcached). Do the same for a B<-b> directory elsewhere, with
+the type your other programs need there.
+
+=head2 Systemd units
+
+The units of RRDtool 1.11.0 and earlier created the socket as
+F</tmp/rrdcached.sock> with mode 0666 and ran the daemon as root without
+B<-B>, so every local user could create and overwrite any file as root. When
+you upgrade a system that uses the shipped units, this changes (copies in
+F</etc/systemd/system> and your drop-ins are not touched):
+
+=over 4
+
+=item *
+
+Clients must use the new address F<unix:/run/rrdcached/rrdcached.sock>, for
+example in B<RRDCACHED_ADDRESS> or B<--daemon>. A client that does not run as
+root needs B<SocketGroup=> in the socket unit.
+
+=item *
+
+RRD files outside F</var/lib/rrdcached/db> are refused, and B<CREATE> does not
+overwrite an existing file. The directory given with B<-b> must not be reached
+through a symbolic link.
+
+=item *
+
+The daemon writes a journal to F</var/lib/rrdcached/journal> and its pid file
+to F</var/lib/rrdcached/rrdcached.pid>. It cannot see F</home>, has its own
+F</tmp>, and can write only below F</var/lib/rrdcached>.
+
+=back
+
+To keep your RRD files in F</var/lib/rrd>, run C<systemctl edit
+rrdcached.service> and add:
+
+ [Service]
+ ExecStart=
+ ExecStart=/usr/bin/rrdcached -g -B -O -b /var/lib/rrd -j /var/lib/rrdcached/journal -p /var/lib/rrdcached/rrdcached.pid
+ ReadWritePaths=/var/lib/rrd
+
+Then run C<systemctl edit rrdcached.socket> and name the group of your clients:
+
+ [Socket]
+ SocketGroup=rrd
+
+To go back to the old behaviour, which again lets every local user write any
+file as root, use these settings for the service:
+
+ [Service]
+ ExecStart=
+ ExecStart=/usr/bin/rrdcached -g
+ ProtectSystem=no
+ ProtectHome=no
+ PrivateTmp=no
+
+and these for the socket:
+
+ [Socket]
+ ExecStartPre=
+ ListenStream=
+ ListenStream=/tmp/rrdcached.sock
+ SocketMode=0666
 
 =head2 Encryption
 
