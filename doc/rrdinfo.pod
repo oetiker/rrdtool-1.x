@@ -5,6 +5,7 @@ rrdinfo - extract header information from an RRD
 =head1 SYNOPSIS
 
 B<rrdtool> B<info> I<filename>
+S<[B<--json>]>
 S<[B<--daemon>|B<-d> I<address> [B<--noflush>|B<-F>]]>
 
 =head1 DESCRIPTION
@@ -20,6 +21,10 @@ individual keys.
 =item I<filename>
 
 The name of the B<RRD> you want to examine.
+
+=item B<--json>
+
+Print the information as one line of JSON. See L</JSON OUTPUT>.
 
 =item B<--daemon>|B<-d> I<address>
 
@@ -72,6 +77,37 @@ data sources.
  rra[0].cdp_prep[0].unknown_datapoints = 0
  rra[0].cdp_prep[1].value = nan
  rra[0].cdp_prep[1].unknown_datapoints = 0
+
+=head1 JSON OUTPUT
+
+With B<--json> the output is one JSON object on a single line. This is the
+output for an RRD with one data source and one RRA, with line breaks added:
+
+ {"filename":"random.rrd","rrd_version":"0003","step":300,
+  "last_update":1700000000,"header_size":584,
+  "ds":[{"name":"a","index":0,"type":"COUNTER","minimal_heartbeat":600,
+         "min":0,"max":null,"last_ds":"12345","value":200,"unknown_sec":0}],
+  "rra":[{"index":0,"cf":"AVERAGE","rows":1200,"cur_row":699,
+          "pdp_per_row":1,"xff":0.5,
+          "cdp_prep":[{"value":null,"unknown_datapoints":0}]}]}
+
+It has every field of the plain output, with the same name. C<ds> and C<rra>
+are arrays in the order of the file, and C<cdp_prep> is an array with one
+object per data source. An RRA without such fields, C<DEVPREDICT>, has no
+C<cdp_prep>.
+
+Unknown values are C<null>. JSON has no number for infinity, so it is the
+string C<"Infinity"> or C<"-Infinity">. C<last_ds> is a
+string with the value as it was given to B<update>, because a counter can have
+more digits than a JSON number keeps, or C<null> if that was unknown.
+
+Numbers have as many digits as it takes to read back the stored value, and
+always a decimal point, whatever the locale. With B<--daemon> the values come
+from L<rrdcached>, which sends eleven significant digits. Bytes of a file name
+that are not valid UTF-8 are replaced by U+FFFD.
+
+Later versions of RRDtool may add fields, but do not rename or remove the
+ones described here, so a program should ignore fields it does not know.
 
 =head1 ENVIRONMENT VARIABLES
 
