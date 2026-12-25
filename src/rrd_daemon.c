@@ -3654,15 +3654,13 @@ static void journal_new_file(
 
     gettimeofday(&now, NULL);
     /* this format assures that the files sort in strcmp() order */
-    new_file =
-        malloc(strlen(journal_dir) + 1 + strlen(JOURNAL_BASE) + 1 + 10 + 1 +
-               6 + 1);
-    if (new_file == NULL) {
+    if (asprintf(&new_file, "%s/%s.%010lld.%06d",
+                 journal_dir, JOURNAL_BASE, (long long) now.tv_sec,
+                 (int) now.tv_usec) < 0) {
+        new_file = NULL;
         RRDD_LOG(LOG_CRIT, "Out of memory.");
         goto error;
     }
-    sprintf(new_file, "%s/%s.%010d.%06d",
-            journal_dir, JOURNAL_BASE, (int) now.tv_sec, (int) now.tv_usec);
 
     new_fd = open(new_file, O_WRONLY | O_CREAT | O_APPEND,
                   S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
@@ -3892,6 +3890,19 @@ static int journal_sort(
     return strcmp(*jn1, *jn2);
 }
 
+/* Is this a file journal_new_file() or the transition code in
+ * journal_init() has named: rrd.journal.<sec>.<usec> or rrd.journal.000N? */
+static int is_journal_file_name(
+    const char *name)
+{
+    size_t    base_len = strlen(JOURNAL_BASE);
+
+    if (strncmp(name, JOURNAL_BASE ".", base_len + 1) != 0)
+        return 0;
+    name += base_len + 1;
+    return *name != '\0' && name[strspn(name, ".0123456789")] == '\0';
+}
+
 static void journal_init(
     void)
 {                       /* {{{ */
@@ -3945,14 +3956,28 @@ static void journal_init(
         goto done;
     }
     while ((dent = readdir(dir)) != NULL) {
-        /* looks like a journal file? */
+        char     *file;
+        int       added;
+
         if (strncmp(dent->d_name, JOURNAL_BASE, strlen(JOURNAL_BASE)))
             continue;
+        if (!is_journal_file_name(dent->d_name)) {
+            RRDD_LOG(LOG_WARNING,
+                     "journal_init: ignoring %s, not a journal file name",
+                     dent->d_name);
+            continue;
+        }
 
-        sprintf(path, "%s/%s", journal_dir, dent->d_name);
-
-        if (!rrd_add_strdup
-            (&journal_cur->files, &journal_cur->files_num, path)) {
+        /* others can create files here, so the name can have any length */
+        if (asprintf(&file, "%s/%s", journal_dir, dent->d_name) < 0) {
+            RRDD_LOG(LOG_CRIT, "journal_init: cannot add journal file %s!",
+                     dent->d_name);
+            break;
+        }
+        added = rrd_add_strdup(&journal_cur->files, &journal_cur->files_num,
+                               file);
+        free(file);
+        if (!added) {
             RRDD_LOG(LOG_CRIT, "journal_init: cannot add journal file %s!",
                      dent->d_name);
             break;
