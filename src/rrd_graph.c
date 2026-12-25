@@ -1086,6 +1086,62 @@ int rrd_reduce_data(
 }
 
 
+/* Fetch through rrdcached for DEF i, whose fetch key is `key'. Ask only
+ * for the data sources that the DEFs sharing this fetch use, and for the
+ * DEF's step. If that fails, try once more for all data sources: that is
+ * what the local path reads, so a DS missing from the file is then
+ * reported (or, with ALLOW_MISSING_DS, filled with unknowns) per DEF by
+ * the caller, and the other DEFs on the file keep their data. */
+static int data_fetch_daemon(
+    image_desc_t *im,
+    int i,
+    const char *key,
+    unsigned long *ft_step)
+{
+    const char **names;
+    unsigned long names_cnt = 0;
+    int       j, k;
+    int       status;
+
+    names = malloc(sizeof(*names) * im->gdes_c);
+    for (j = i; names != NULL && j < (int) im->gdes_c; j++) {
+        char     *key_j;
+        int       same;
+
+        /* DEFs after i have not been fetched yet, so their key is still
+         * the one they will be looked up with */
+        if (im->gdes[j].gf != GF_DEF
+            || strcmp(im->gdes[j].rrd, im->gdes[i].rrd) != 0)
+            continue;
+        key_j = gdes_fetch_key(im->gdes[j]);
+        same = key_j != NULL && strcmp(key_j, key) == 0;
+        free(key_j);
+        if (!same)
+            continue;
+        for (k = 0; k < (int) names_cnt; k++)
+            if (strcmp(names[k], im->gdes[j].ds_nam) == 0)
+                break;
+        if (k == (int) names_cnt)
+            names[names_cnt++] = im->gdes[j].ds_nam;
+    }
+
+    /* rrdc_fetch_r2() only changes start, end and step on success */
+    for (;;) {
+        status = rrdc_fetch_r2(im->gdes[i].rrd,
+                               cf_to_string(im->gdes[i].cf),
+                               &im->gdes[i].start, &im->gdes[i].end, ft_step,
+                               names_cnt, names,
+                               &im->gdes[i].ds_cnt,
+                               &im->gdes[i].ds_namv, &im->gdes[i].data);
+        if (status == 0 || names_cnt == 0)
+            break;
+        rrd_clear_error();
+        names_cnt = 0;
+    }
+    free(names);
+    return status;
+}
+
 /* get the data required for the graphs from the
    relevant rrds ... */
 
@@ -1105,8 +1161,8 @@ int data_fetch(
         char     *key = gdes_fetch_key(im->gdes[i]);
         gboolean  ok =
             g_hash_table_lookup_extended(im->rrd_map, key, NULL, &value);
-        free(key);
         if (ok) {
+            free(key);
             ii = GPOINTER_TO_INT(value);
             im->gdes[i].start = im->gdes[ii].start;
             im->gdes[i].end = im->gdes[ii].end;
@@ -1119,6 +1175,11 @@ int data_fetch(
             unsigned long ft_step = im->gdes[i].step;   /* ft_step will record what we got from fetch */
             const char *rrd_daemon;
             int       status;
+
+            /* remember that we got this one, under the key it was looked
+             * up with: the fetch changes the DEF's step, and with it the
+             * key (rrd_map owns the key from here) */
+            g_hash_table_insert(im->rrd_map, key, GINT_TO_POINTER(i));
 
             if (im->gdes[i].daemon[0] != 0)
                 rrd_daemon = im->gdes[i].daemon;
@@ -1135,13 +1196,7 @@ int data_fetch(
              * If there is no connection, for example because no daemon address
              * was specified, (try to) use the local file directly. */
             if (rrdc_is_connected(rrd_daemon)) {
-                status = rrdc_fetch(im->gdes[i].rrd,
-                                    cf_to_string(im->gdes[i].cf),
-                                    &im->gdes[i].start,
-                                    &im->gdes[i].end,
-                                    &ft_step,
-                                    &im->gdes[i].ds_cnt,
-                                    &im->gdes[i].ds_namv, &im->gdes[i].data);
+                status = data_fetch_daemon(im, i, key, &ft_step);
                 if (status != 0) {
                     if (im->extra_flags & ALLOW_MISSING_DS) {
                         rrd_clear_error();
@@ -1216,6 +1271,8 @@ int data_fetch(
              * all-unknown data instead of indexing the fetched rows with
              * ds == -1, and do not cache it: other DEFs on the same file
              * must still get the real data. */
+            if (!ok)
+                g_hash_table_remove(im->rrd_map, key);  /* frees key */
             if (im->gdes[i].data_first) {
                 for (ii = 0; ii < (int) im->gdes[i].ds_cnt; ii++)
                     free(im->gdes[i].ds_namv[ii]);
@@ -1236,9 +1293,6 @@ int data_fetch(
             im->gdes[i].ds = 0;
             continue;
         }
-        // remember that we already got this one
-        g_hash_table_insert(im->rrd_map, gdes_fetch_key(im->gdes[i]),
-                            GINT_TO_POINTER(i));
     }
     return 0;
 }
