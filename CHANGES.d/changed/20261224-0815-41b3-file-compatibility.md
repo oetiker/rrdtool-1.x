@@ -26,3 +26,6 @@
   5 is past its 5 rows" or "has an invalid last update time"; `rrdtool first`
   could crash on such a file. `restore` refuses a dump with a negative
   `<lastupdate>`. @somethingwithproof
+- rrdtool could stop with "*** %n in writable segment detected ***" or print a
+  garbled error when it refused a damaged file whose name or content has a `%`.
+  It now prints the error text as it is. @somethingwithproof

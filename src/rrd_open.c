@@ -851,7 +851,8 @@ rrd_file_t *rrd_open(
         close_and_unlock(rrd_simple_file->fd);
 
         if (e) {
-            rrd_set_error(e);
+            /* e can hold a "%" from the file name or the file */
+            rrd_set_error("%s", e);
             free(e);
         } else
             rrd_set_error("error message was lost (out of memory)");
