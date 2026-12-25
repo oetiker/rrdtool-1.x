@@ -1,7 +1,7 @@
 AM_CPPFLAGS = -I$(top_srcdir)/src -I$(top_builddir)/src
 
 script_tests = modify1 modify2 modify3 modify4 modify5 \
-	tune1 tune2 tune-per-rra tune-value-parse number-special-values graph1 graph2 graph-missing-ds rpn1 \
+	tune1 tune2 tune-per-rra tune-value-parse number-special-values graph1 graph2 graphv-jsontime-cdef graph-missing-ds rpn1 \
 	rpn2 rrdcreate dump-restore create-with-source-1 create-with-source-2 \
 	create-with-source-3 create-with-source-4 create-with-source-6 create-with-source-and-mapping-1 create-from-template-1 dcounter1 \
 	vformatter1 xport1 xport2 xport3 list1 \
@@ -34,11 +34,15 @@ EXTRA_DIST = Makefile.am \
 	xport1.json.output xport1.xml.output xport2 xport3 xport4 graph3 graph4 graph5 graph6 graph7 info-cached1 \
 	pdp-calc1 pdp-calc1-1-avg-60.output pdp-calc1-1-avg-300.output pdp-calc1-1-max-300.output
 
+script_tests += update-open-pdp-error
+
 # NB: AM_TESTS_ENVIRONMENT not available until automake 1.12
 AM_TESTS_ENVIRONMENT = \
 	BASEDIR=${abs_srcdir} ; export BASEDIR ; \
 	BUILDDIR=${abs_builddir} ; export BUILDDIR ; \
 	TOP_BUILDDIR=${abs_top_builddir} ; export TOP_BUILDDIR ;
+
+script_tests += update-compute-only
 
 CLEANFILES = *.rrd info-cached1.xml \
 	ct.out dur.out graph1.out graph1.output.out graph2.output.out \
@@ -61,6 +65,9 @@ check_PROGRAMS = \
 	tune-legacy-aberrant \
 	client-header-standalone
 
+script_tests += security-error-format
+CLEANFILES += security-error-format-cached.log
+
 # compile-only: includes nothing but the installed rrd_client.h
 client_header_standalone_SOURCES = test_client_header_standalone.c
 
@@ -79,6 +86,15 @@ rrd_open_security_LDADD = \
 lastupdate_v_SOURCES = test_lastupdate_v.c
 lastupdate_v_LDADD = ${top_builddir}/src/librrd.la
 
+script_tests += hw-bulk-update-period1
+if HAVE_STATIC_LIBRRD
+check_PROGRAMS += hw-failures
+TESTS += hw-failures
+hw_failures_SOURCES = test_hw_failures.c
+hw_failures_LDFLAGS = -static
+hw_failures_LDADD = ${top_builddir}/src/librrd.la
+endif
+
 tune_legacy_version_SOURCES = \
 	test_tune_legacy_version.c
 
@@ -90,6 +106,15 @@ tune_daemon_error_SOURCES = \
 
 tune_daemon_error_LDADD = \
 	${top_builddir}/src/librrd.la
+
+script_tests += update-time-range
+if HAVE_STATIC_LIBRRD
+check_PROGRAMS += numeric-limits
+TESTS += numeric-limits
+numeric_limits_SOURCES = test_numeric_limits.c
+numeric_limits_LDFLAGS = -static
+numeric_limits_LDADD = ${top_builddir}/src/librrd.la
+endif
 
 tune_legacy_aberrant_SOURCES = \
 	test_tune_legacy_aberrant.c
@@ -118,6 +143,18 @@ TESTS += fetch-empty-security
 fetch_empty_security_SOURCES = test_fetch_empty_security.c
 fetch_empty_security_LDFLAGS = -static
 fetch_empty_security_LDADD = ${top_builddir}/src/librrd.la
+endif
+
+script_tests += security-create-source-prefill
+if BUILD_RRDRESTORE
+script_tests += restore-xml-parse-error security-hw-smoothing-window
+if HAVE_STATIC_LIBRRD
+check_PROGRAMS += restore-text
+TESTS += restore-text
+restore_text_SOURCES = test_restore_text.c
+restore_text_LDFLAGS = -static
+restore_text_LDADD = ${top_builddir}/src/librrd.la
+endif
 endif
 
 # Linked against the shared librrd on purpose: it fails to link when a

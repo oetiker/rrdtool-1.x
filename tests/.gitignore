@@ -11,12 +11,15 @@
 /lastupdate-v
 /mock-rados-bounds
 /fetch-empty-security
+/restore-text
 /.libs/
 /graph-security
 /daemon-fetch-security
 /tune-legacy-version
 /verify-failures
 /tune-daemon-error
+/numeric-limits
+/hw-failures
 /tune-legacy-aberrant
 /client-header-standalone
 /rrd-client-api
