@@ -6,6 +6,9 @@
 
 . $(dirname $0)/functions
 
+# tune is not routed through rrdcached (see tests/functions).
+[ -n "$RRDCACHED_ADDRESS" ] && exit 77
+
 # check everything, not just up to the first failure
 CONTINUE=yes
 
