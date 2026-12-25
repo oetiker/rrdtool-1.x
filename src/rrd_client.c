@@ -679,7 +679,10 @@ static int recvline(
         if (((len = client->inbuf_used) <= 0) || (client->inbuf == NULL)) {
             client->inbuf = client->_inbuf;
             received = recv(client->sd, client->inbuf, RRD_CMD_MAX, 0);
+            if (received < 0 && errno == EINTR)
+                continue;
             if (received <= 0) {
+                /* EOF or error, also mid-line: the reply is incomplete */
                 client->inbuf = NULL;
                 client->inbuf_used = 0;
                 return (-1);
