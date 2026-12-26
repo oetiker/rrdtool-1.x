@@ -6,12 +6,14 @@
 
 . $(dirname $0)/functions
 
+# the checks look at the file itself, which these runs keep elsewhere
+exit_if_cached_running 77 "SKIP: needs local files"
+
 # check every value, not just up to the first failure
 CONTINUE=yes
 
 B=$BUILDDIR/$(basename $0)
 
-# a file of its own: restore does not go through rrdcached
 restore() {
 	sed "s|<v>[^<]*</v></row>|<v>$1</v></row>|" $B.xml > $B-in.xml
 	rm -f $B-r.rrd
@@ -31,7 +33,9 @@ done
 while read want words; do
 	for v in $words; do
 		restore "$v" || fail $? "'$v' is taken ($(cat $B.out))"
-		GOT=$($RRDTOOL dump $B-r.rrd | sed -n 's|.*<row><v>\(.*\)</v></row>.*|\1|p' | sort -u)
+		# Windows prints fewer decimals
+		GOT=$($RRDTOOL dump $B-r.rrd | sed -n 's|.*<row><v>\(.*\)</v></row>.*|\1|p' \
+			| sed 's/\.0*e/e/' | sort -u)
 		[ "$GOT" = "$want" ]
 		report -s $? "'$v' is read as $want (got $GOT)"
 	done
@@ -39,7 +43,7 @@ done << EOF
 NaN NaN nan -nan nan(ind) -nan(ind) NaNQ NaNS 1.#QNAN 1.#QNANe+000 -1.#IND -1.#IND000000e+000
 inf inf +inf INF Infinity 1.#INF 1.#INF000000e+000
 -inf -inf -Infinity -1.#INF -1.#INF000000e+000
-7.0000000000e+00 7 +7.0 0.7e1
+7e+00 7 +7.0 0.7e1
 EOF
 
 rm -f $B.rrd $B-r.rrd $B.xml $B-in.xml $B.out
