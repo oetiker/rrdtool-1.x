@@ -1963,6 +1963,13 @@ static int handle_request_dump(
         return send_response(sock, RESP_ERR, "%s\n", rrd_strerror(ENOMEM));
     }
 
+    if (!check_file_access(filepath, sock)) {
+        rc = send_response(sock, RESP_ERR, "%s: %s\n", filepath,
+                           rrd_strerror(EACCES));
+        free(filepath);
+        return rc;
+    }
+
     struct stat statbuf;
     memset(&statbuf, 0, sizeof(statbuf));
     if (stat(filepath, &statbuf) != 0 || !S_ISREG(statbuf.st_mode)) {
@@ -2066,6 +2073,13 @@ static int handle_request_tune(
         argv[argc_tmp] = tok;
         argc_tmp += 1;
     }
+    /* rrd_tune_r reads argc entries, and only argc_tmp were filled in */
+    if (argc_tmp != argc) {
+        rc = send_response(sock, RESP_ERR,
+                           "Too few arguments (expected %d, got %d)\n",
+                           argc, argc_tmp);
+        goto done;
+    }
 
     status = rrd_tune_r(file, argc, argv);
     if (status != 0) {
@@ -2163,6 +2177,7 @@ static int handle_request_fetch_parse(
     if (!check_file_access(parsed->file, sock)) {
         send_response(sock, RESP_ERR, "%s: %s\n", parsed->file,
                       rrd_strerror(EACCES));
+        free(parsed->file);
         return -1;      /* failure */
     }
 
@@ -2171,6 +2186,7 @@ static int handle_request_fetch_parse(
         send_response(sock, RESP_ERR,
                       "flush_file (%s) failed with status %i.\n",
                       parsed->file, status);
+        free(parsed->file);
         return status;
     }
 
@@ -2188,6 +2204,7 @@ static int handle_request_fetch_parse(
             send_response(sock, RESP_ERR,
                           "Cannot parse start time `%s': Only simple integers are allowed.\n",
                           start_str);
+            free(parsed->file);
             return -1;
         }
 
@@ -2211,6 +2228,7 @@ static int handle_request_fetch_parse(
             send_response(sock, RESP_ERR,
                           "Cannot parse end time `%s': Only simple integers are allowed.\n",
                           end_str);
+            free(parsed->file);
             return -1;
         }
 
@@ -2222,7 +2240,26 @@ static int handle_request_fetch_parse(
         parsed->end_tm = t;
     }
 
+    /* An optional "step=<seconds>" right after start and end asks for that
+     * resolution, as 'rrdtool fetch -r' does; without it, -1 lets
+     * rrd_fetch_r() use the finest RRA. A DS name cannot contain '=', so
+     * an older daemon rejects it as an unknown column ("field step=...
+     * not found"), and rrd_client_fetch_r2() then retries without it. */
     parsed->step = -1;
+    if (buffer_size > 0 && strncmp(buffer, "step=", 5) == 0) {
+        char     *field = buffer;
+        unsigned long value = 0;
+
+        if (buffer_get_field(&buffer, &buffer_size, &field) != 0
+            || rrd_scaled_duration(field + 5, 1, &value) != NULL
+            || value > LONG_MAX) {
+            send_response(sock, RESP_ERR, "Invalid step option `%s'\n",
+                          field);
+            free(parsed->file);
+            return -1;
+        }
+        parsed->step = value;
+    }
     parsed->ds_cnt = 0;
     parsed->ds_namv = NULL;
     parsed->data = NULL;
@@ -2233,6 +2270,7 @@ static int handle_request_fetch_parse(
     if (status != 0) {
         send_response(sock, RESP_ERR,
                       "rrd_fetch_r failed: %s\n", rrd_get_error());
+        free(parsed->file);
         return -1;
     }
 
@@ -2274,10 +2312,10 @@ static int handle_request_fetch_parse(
                 }
             }
             if (found >= parsed->ds_cnt) {
-                free_fetch_parsed(parsed);
                 send_response(sock, RESP_ERR,
                               "field %s not found in %s\n",
                               field, parsed->file);
+                free_fetch_parsed(parsed);
                 return -1;
             }
             for (i = 0; i < parsed->field_cnt; i++) {
@@ -3327,14 +3365,19 @@ static command_t list_of_commands[] = { /* {{{ */
      "FETCH",
      handle_request_fetch,
      CMD_CONTEXT_CLIENT,
-     "FETCH <file> <CF> [<start> [<end>] [<column>...]]\n",
-     "The 'FETCH' can be used by the client to retrieve values from an RRD file.\n"},
+     "FETCH <file> <CF> [<start> [<end>] [step=<seconds>] [<column>...]]\n",
+     "The 'FETCH' can be used by the client to retrieve values from an RRD file.\n"
+     "step=<seconds> asks for that resolution, as 'rrdtool fetch -r' does;\n"
+     "without it the finest RRA covering the range is used. The columns, if\n"
+     "given, limit the reply to those data sources, in that order.\n"},
     {
      "FETCHBIN",
      handle_request_fetchbin,
      CMD_CONTEXT_CLIENT,
-     "FETCHBIN <file> <CF> [<start> [<end>] [<column>...]]\n",
-     "The 'FETCHBIN' can be used by the client to retrieve values from an RRD file.\n"},
+     "FETCHBIN <file> <CF> [<start> [<end>] [step=<seconds>] [<column>...]]\n",
+     "The 'FETCHBIN' can be used by the client to retrieve values from an RRD file.\n"
+     "It takes the same arguments as FETCH and returns each column as one\n"
+     "block of native doubles instead of text.\n"},
     {
      "INFO",
      handle_request_info,
@@ -4002,8 +4045,11 @@ static void journal_init(
     }
     closedir(dir);
 
-    qsort(journal_cur->files, journal_cur->files_num,
-          sizeof(journal_cur->files[0]), journal_sort);
+    /* files is NULL for an empty journal directory, which qsort must
+     * not be given even with a count of 0 */
+    if (journal_cur->files_num > 0)
+        qsort(journal_cur->files, journal_cur->files_num,
+              sizeof(journal_cur->files[0]), journal_sort);
 
     for (uint i = 0; i < journal_cur->files_num; i++)
         had_journal += journal_replay(journal_cur->files[i]);

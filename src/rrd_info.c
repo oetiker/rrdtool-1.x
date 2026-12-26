@@ -191,7 +191,7 @@ rrd_info_t *rrd_info_r(
             char     *buffer = NULL;
 
             rpn_compact2str((rpn_cdefds_t *) &(rrd.ds_def[i].par[DS_cdef]),
-                            rrd.ds_def, &buffer);
+                            rrd.ds_def, rrd.stat_head->ds_cnt, &buffer);
             info.u_str = buffer;
             cd = rrd_info_push(cd,
                                sprintf_alloc("ds[%s].cdef",

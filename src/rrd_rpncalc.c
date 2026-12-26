@@ -103,25 +103,117 @@ rpnp_t   *rpn_expand(
     return rpnp;
 }
 
+/* rpn_compute_forbidden_op: true for the operators create refuses in a
+ * COMPUTE data source. They need the time, the previous value or a series,
+ * which update does not provide to a COMPUTE program. */
+static int rpn_compute_forbidden_op(
+    enum op_en op)
+{
+    switch (op) {
+    case OP_TIME:
+    case OP_LTIME:
+    case OP_PREV:
+    case OP_PREV_OTHER:
+    case OP_COUNT:
+    case OP_TREND:
+    case OP_TRENDNAN:
+    case OP_PREDICT:
+    case OP_PREDICTSIGMA:
+    case OP_PREDICTPERC:
+        /* these could go into COMPUTE with a new file format version */
+    case OP_STEPWIDTH:
+    case OP_NEWDAY:
+    case OP_NEWWEEK:
+    case OP_NEWMONTH:
+    case OP_NEWYEAR:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static int rpn_missing_ds(
+    const rpn_cdefds_t *node,
+    unsigned long ds_cnt)
+{
+    return (node->op == OP_VARIABLE || node->op == OP_PREV_OTHER)
+        && (node->val < 0 || (unsigned long) node->val >= ds_cnt);
+}
+
+/* rpn_compact_usable: true if update can evaluate a COMPUTE program read
+ * from a file. Released versions left programs behind that it can not:
+ * "tune DEL:" removed a DS that a program uses, create accepted PREV(name)
+ * and, before 1.4.8, TREND and PREDICT, and "tune -d <ds>:COMPUTE" took
+ * the bytes of the heartbeat and limits for a program, which gives unknown
+ * operators, an empty program or one without an end. The rest of such a
+ * file is good, so it must open; only this DS has no value. */
+int rpn_compact_usable(
+    const rpn_cdefds_t *rpnc,
+    unsigned long ds_cnt)
+{
+    int       i;
+
+    for (i = 0; i < DS_CDEF_MAX_RPN_NODES; i++) {
+        int       op = (unsigned char) rpnc[i].op;
+
+        if (op == OP_END)
+            return i > 0;
+        if (op > OP_ROUND || rpn_compute_forbidden_op((enum op_en) op)
+            || rpn_missing_ds(&rpnc[i], ds_cnt))
+            return 0;
+    }
+    return 0;
+}
+
+/* rpn_keep_missing_ds: call before data sources are added behind the
+ * ds_cnt existing ones. A COMPUTE program that refers to a DS past the last
+ * one would otherwise start to use the added DS. */
+void rpn_keep_missing_ds(
+    ds_def_t *ds_def,
+    unsigned long ds_cnt)
+{
+    unsigned long ds;
+    int       i;
+
+    for (ds = 0; ds < ds_cnt; ds++) {
+        rpn_cdefds_t *rpnc = (rpn_cdefds_t *) &ds_def[ds].par[DS_cdef];
+
+        if (strcmp(ds_def[ds].dst, "COMPUTE") != 0)
+            continue;
+        for (i = 0; i < DS_CDEF_MAX_RPN_NODES && rpnc[i].op != OP_END; i++)
+            if (rpn_missing_ds(&rpnc[i], ds_cnt))
+                rpnc[i].val = SHRT_MAX;
+    }
+}
+
 /* rpn_compact2str: convert a compact sequence of RPN operator nodes back
  * into a CDEF string. This function is used by rrd_dump.
  * arguments:
  *  rpnc: an array of compact RPN operator nodes
  *  ds_def: a pointer to the data source definition section of an RRD header
  *   for lookup of data source names by index
+ *  ds_cnt: number of entries in ds_def. A program can refer to a DS that is
+ *   gone or hold an operator that does not exist (see rpn_compact_usable);
+ *   these print as MISSING_DS(<index>) and UNKNOWN_OP(<number>), which
+ *   rpn_parse does not accept.
  *  str: out string, memory is allocated by the function, must be freed by the
  *   the caller */
 void rpn_compact2str(
     rpn_cdefds_t *rpnc,
     ds_def_t *ds_def,
+    unsigned long ds_cnt,
     char **str)
 {
     unsigned short i, offset = 0;
     char      buffer[7];    /* short as a string */
+    char      missing[sizeof("MISSING_DS(-32768)")];
+    char      unknown[sizeof("UNKNOWN_OP(255)")];
 
-    for (i = 0; rpnc[i].op != OP_END; i++) {
-        if (i > 0)
-            (*str)[offset++] = ',';
+    for (i = 0; i < DS_CDEF_MAX_RPN_NODES && rpnc[i].op != OP_END; i++) {
+        /* addop2str sizes the buffer for what it appends, so the comma
+         * goes through it too */
+        if (i > 0 && addop2str(OP_END, OP_END, (char *) ",", str, &offset) != 1)
+            return;
 
 #define add_op(VV,VVV) \
 	  if (addop2str((enum op_en)(rpnc[i].op), VV, VVV, str, &offset) == 1) continue;
@@ -136,16 +228,31 @@ void rpn_compact2str(
             add_op(OP_NUMBER, buffer)
         }
 
+        if ((unsigned char) rpnc[i].op > OP_ROUND) {
+            snprintf(unknown, sizeof(unknown), "UNKNOWN_OP(%u)",
+                     (unsigned int) (unsigned char) rpnc[i].op);
+            if (addop2str(OP_END, OP_END, unknown, str, &offset) != 1)
+                return;
+            continue;
+        }
+
+        if (rpn_missing_ds(&rpnc[i], ds_cnt))
+            snprintf(missing, sizeof(missing), "MISSING_DS(%d)", rpnc[i].val);
+
         if (rpnc[i].op == OP_VARIABLE) {
-            char     *ds_name = ds_def[rpnc[i].val].ds_nam;
+            char     *ds_name = rpn_missing_ds(&rpnc[i], ds_cnt)
+                ? missing : ds_def[rpnc[i].val].ds_nam;
 
             add_op(OP_VARIABLE, ds_name)
         }
 
         if (rpnc[i].op == OP_PREV_OTHER) {
-            char     *ds_name = ds_def[rpnc[i].val].ds_nam;
+            char     *ds_name = rpn_missing_ds(&rpnc[i], ds_cnt)
+                ? missing : ds_def[rpnc[i].val].ds_nam;
+            char      prev[DS_NAM_SIZE + sizeof("PREV()")];
 
-            add_op(OP_VARIABLE, ds_name)
+            snprintf(prev, sizeof(prev), "PREV(%s)", ds_name);
+            add_op(OP_PREV_OTHER, prev)
         }
 #undef add_op
 
@@ -221,6 +328,10 @@ void rpn_compact2str(
             add_op(OP_ROUND, ROUND)
 #undef add_op
     }
+    if (*str == NULL && (*str = (char *) malloc(1)) == NULL) {
+        rrd_set_error("failed to alloc memory in rpn_compact2str");
+        return;
+    }
     (*str)[offset] = '\0';
 
 }
@@ -234,15 +345,17 @@ static short addop2str(
 {
     if (op == op_type) {
         short     op_len;
+        char     *grown;
 
         op_len = strlen(op_str);
-        *result_str = (char *) rrd_realloc(*result_str,
+        grown = (char *) rrd_realloc(*result_str,
                                            (op_len + 1 +
                                             *offset) * sizeof(char));
-        if (*result_str == NULL) {
+        if (grown == NULL) {
             rrd_set_error("failed to alloc memory in addop2str");
             return -1;
         }
+        *result_str = grown;
         strncpy(*result_str + *offset, op_str, op_len + 1);
         *offset += op_len;
         return 1;
@@ -253,6 +366,7 @@ static short addop2str(
 void parseCDEF_DS(
     const char *def,
     ds_def_t *ds_def,
+    int       restoring,
     void *key_hash,
     long      (*lookup)(void *,
                         char *)
@@ -272,21 +386,12 @@ void parseCDEF_DS(
      * COMPUTE DS specific. This is less efficient, but creation doesn't
      * occur too often. */
     for (i = 0; rpnp[i].op != OP_END; i++) {
-        if (rpnp[i].op == OP_TIME || rpnp[i].op == OP_LTIME ||
-            rpnp[i].op == OP_PREV || rpnp[i].op == OP_COUNT ||
-            rpnp[i].op == OP_TREND || rpnp[i].op == OP_TRENDNAN ||
-            rpnp[i].op == OP_PREDICT || rpnp[i].op == OP_PREDICTSIGMA ||
-            rpnp[i].op == OP_PREDICTPERC ||
-            /* these could actually go into COMPUTE with RRD format 06 ... since adding new
-               stuff into COMPUTE requires a fileformat update and that can only happen with the
-               1.6 release */
-            rpnp[i].op == OP_STEPWIDTH ||
-            rpnp[i].op == OP_NEWDAY ||
-            rpnp[i].op == OP_NEWWEEK ||
-            rpnp[i].op == OP_NEWMONTH || rpnp[i].op == OP_NEWYEAR) {
-
+        /* Older releases accepted PREV(name). Keep their dumps
+         * restorable; update stores UNKNOWN for them. */
+        if (rpn_compute_forbidden_op(rpnp[i].op) &&
+            !(restoring && rpnp[i].op == OP_PREV_OTHER)) {
             rrd_set_error
-                ("operators TIME LTIME STEPWIDTH PREV NEW* COUNT TREND TRENDNAN PREDICT PREDICTSIGMA PREDICTPERC are not supported with DS COMPUTE");
+                ("operators TIME LTIME STEPWIDTH PREV PREV(name) NEW* COUNT TREND TRENDNAN PREDICT PREDICTSIGMA PREDICTPERC are not supported with DS COMPUTE");
             free(rpnp);
             return;
         }
