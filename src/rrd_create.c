@@ -387,7 +387,7 @@ int parseDS(
         break;
     case DST_CDEF:
         strncpy(ds_def->dst, dst_tmp, DST_SIZE - 1);
-        parseCDEF_DS(dst_args, ds_def, key_hash, lookup);
+        parseCDEF_DS(dst_args, ds_def, 0, key_hash, lookup);
         break;
     default:
         rrd_set_error("invalid DS type specified (%s)", dst_tmp);
@@ -875,6 +875,8 @@ int rrd_create_r2(
                sizeof(ds_def_t) * trrd.stat_head->ds_cnt);
         memcpy(rrd.rra_def, trrd.rra_def,
                sizeof(rra_def_t) * trrd.stat_head->rra_cnt);
+        /* DS: arguments can add data sources behind these */
+        rpn_keep_missing_ds(rrd.ds_def, rrd.stat_head->ds_cnt);
 
         rrd_close(tf);
     }
@@ -984,6 +986,9 @@ int rrd_create_r2(
     if (!last_up_set && template_latest_last_up > 0 && sources == NULL) {
         rrd.live_head->last_up = template_latest_last_up;
     }
+
+    if (rrd_check_hw_dependencies(&rrd) != 0)
+        goto done;
 
     rc = rrd_init_data(&rrd);
     if (rc != 0)

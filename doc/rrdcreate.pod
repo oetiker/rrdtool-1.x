@@ -247,11 +247,18 @@ COMPUTE data source from other data sources in the same <RRD>. It is
 similar to defining a B<CDEF> argument for the graph command. Please
 refer to that manual page for a list and description of RPN operations
 supported. For COMPUTE data sources, the following RPN operations are
-not supported: COUNT, PREV, TIME, and LTIME. In addition, in defining
+not supported: COUNT, PREV, PREV(I<name>), TIME, and LTIME. In addition, in defining
 the RPN expression, the COMPUTE data source may only refer to the
 names of data source listed previously in the create command. This is
 similar to the restriction that B<CDEF>s must refer only to B<DEF>s
 and B<CDEF>s previously defined in the same graph command.
+
+Older releases accepted PREV(I<name>) in a COMPUTE data source, and some
+accepted TREND and PREDICT. B<update> stores I<UNKNOWN> for such a data
+source. It does the same if the expression refers to a data source that no
+longer exists, which B<info> and B<dump> show as C<MISSING_DS(>I<index>C<)>.
+To repair the data source, correct its expression in the XML dump and
+restore it, or delete it with B<rrdtool tune> C<DEL:>I<ds-name>.
 
 When pre-filling the new B<RRD> file using one or more source B<RRD>s, the DS specification
 may hold an optional mapping after the DS name. This takes the form of an
@@ -715,8 +722,8 @@ using L<"STEP, HEARTBEAT, and Rows As Durations">.
    RRA:HWPREDICT:5d:0.1:0.0035:1d:3 \
    RRA:SEASONAL:1d:0.1:2 \
    RRA:DEVSEASONAL:1d:0.1:2 \
-   RRA:DEVPREDICT:5d:5 \
-   RRA:FAILURES:1d:7:9:5
+   RRA:DEVPREDICT:5d:4 \
+   RRA:FAILURES:1d:7:9:4
 
 Of course, explicit creation need not replicate implicit create, a
 number of arguments could be changed.

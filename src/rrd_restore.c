@@ -16,6 +16,7 @@
 #include "unused.h"
 #include "rrd_strtod.h"
 #include "rrd_create.h"
+#include "rrd_hw.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1060,12 +1061,21 @@ static int parse_tag_ds_cdef(
         /* We're always working on the last DS that has been added to the structure
          * when we get here */
         parseCDEF_DS((char *)cdef, rrd->ds_def + rrd->stat_head->ds_cnt - 1,
-		     rrd, lookup_DS);
-        xmlFree(cdef);
-        if (rrd_test_error())
+                     1, rrd, lookup_DS);
+        if (rrd_test_error()) {
+            char     *reason = strdup(rrd_get_error());
+
+            rrd_set_error("cannot restore COMPUTE data source '%s' with "
+                          "expression '%s': %s",
+                          rrd->ds_def[rrd->stat_head->ds_cnt - 1].ds_nam,
+                          (char *) cdef,
+                          reason != NULL ? reason : "out of memory");
+            free(reason);
+            xmlFree(cdef);
             return -1;
-        else            
-            return 0;        
+        }
+        xmlFree(cdef);
+        return 0;
     }
     return -1;
 }                       /* int parse_tag_ds_cdef */
@@ -1420,6 +1430,16 @@ static rrd_t *parse_file(
         rrd_set_error("RRD requires at least one data source and RRA");
         status = -1;
     }
+    /* rrd_open refuses a file whose last update is before 1970, so do
+     * not write one. */
+    if (status == 0 && !rrd_test_error() && rrd->live_head->last_up < 0) {
+        rrd_set_error("lastupdate %lld is negative",
+                      (long long) rrd->live_head->last_up);
+        status = -1;
+    }
+    if (status == 0 && !rrd_test_error() &&
+        rrd_check_hw_dependencies(rrd) != 0)
+        status = -1;
     if (status != 0 || rrd_test_error()) {
         local_rrd_free(rrd);
         rrd = NULL;

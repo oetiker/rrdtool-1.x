@@ -952,6 +952,19 @@ static int _rrd_updatex(
     if (rrd_file == NULL) {
         goto err_free;
     }
+    /* rrd_open accepts both conditions so that info, dump and fetch keep
+     * working on such files; update is where they matter. */
+    if (rrd_check_hw_dependencies(&rrd) != 0) {
+        goto err_close;
+    }
+    /* Any count above pdp_step already marks the whole PDP unknown, so
+     * clamping it keeps the result and keeps the arithmetic in range. */
+    for (unsigned long i = 0; i < rrd.stat_head->ds_cnt; i++) {
+        if (rrd.pdp_prep[i].scratch[PDP_unkn_sec_cnt].u_cnt >
+            rrd.stat_head->pdp_step)
+            rrd.pdp_prep[i].scratch[PDP_unkn_sec_cnt].u_cnt =
+                rrd.stat_head->pdp_step;
+    }
     /* We are now at the beginning of the rra's */
     rra_begin = rrd_file->header_len;
 
@@ -1877,7 +1890,12 @@ static int process_pdp_st(
 
     /* process CDEF data sources; remember each CDEF DS can
      * only reference other DS with a lower index number */
-    if (dst_conv(rrd->ds_def[ds_idx].dst) == DST_CDEF) {
+    if (dst_conv(rrd->ds_def[ds_idx].dst) == DST_CDEF
+        && !rpn_compact_usable((rpn_cdefds_t *)
+                               &(rrd->ds_def[ds_idx].par[DS_cdef]),
+                               rrd->stat_head->ds_cnt)) {
+        pdp_temp[ds_idx] = DNAN;
+    } else if (dst_conv(rrd->ds_def[ds_idx].dst) == DST_CDEF) {
         rpnp_t   *rpnp;
 
         rpnp =
