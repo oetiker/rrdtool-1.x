@@ -20,6 +20,7 @@ script_tests += json-output cached-json-output
 script_tests += verify
 script_tests += remote-open-error
 script_tests += list-symlink-loop
+script_tests += restore-number-words
 script_tests += tune-delrra-data
 script_tests += tune-all-or-nothing
 script_tests += tune-failures-history

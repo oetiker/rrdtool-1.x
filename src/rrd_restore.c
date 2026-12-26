@@ -342,42 +342,74 @@ static int get_xml_ulong(
     return -1;
 } /* get_xml_ulong */
 
+/* Read the spellings of NaN and infinity that printf has used on the
+   systems a dump may come from: "nan", "nan(chars)", "inf" and "infinity"
+   (C99), "NaNQ" and "NaNS" (AIX), "1.#QNAN", "1.#SNAN", "1.#IND" and
+   "1.#INF" with digits or an exponent behind them (old Windows), all in any
+   case and with an optional sign.  Returns 1 when text is one of them. */
+static int parse_xml_special(
+    const char *text,
+    double *value)
+{
+    const char *p = text;
+    int       negative = (*p == '-');
+
+    if (*p == '-' || *p == '+')
+        p++;
+    if (strncmp(p, "1.#", 3) == 0) {
+        p += 3;
+        if (strncasecmp(p, "QNAN", 4) == 0 || strncasecmp(p, "SNAN", 4) == 0) {
+            *value = DNAN;
+            p += 4;
+        } else if (strncasecmp(p, "IND", 3) == 0) {
+            *value = DNAN;
+            p += 3;
+        } else if (strncasecmp(p, "INF", 3) == 0) {
+            *value = negative ? -DINF : DINF;
+            p += 3;
+        } else {
+            return 0;
+        }
+        return p[strspn(p, "0123456789eE+-")] == '\0';
+    }
+    if (strcasecmp(p, "inf") == 0 || strcasecmp(p, "infinity") == 0) {
+        *value = negative ? -DINF : DINF;
+        return 1;
+    }
+    if (strncasecmp(p, "nan", 3) != 0)
+        return 0;
+    p += 3;
+    if (*p == '(') {
+        p += strcspn(p, ")");
+        if (*p == '\0')
+            return 0;
+        p++;
+    } else if (*p == 'Q' || *p == 'q' || *p == 'S' || *p == 's') {
+        p++;
+    }
+    *value = DNAN;
+    return *p == '\0';
+}
+
 static int get_xml_double(
     xmlTextReaderPtr reader,
     double *value)
 {
-    
-    xmlChar *text;
-    double temp;    
-    if ((text = get_xml_text(reader))!= NULL){
-        if (xmlStrcasestr(text,(xmlChar *)"nan")){
-            *value = DNAN;
-            xmlFree(text);
-            return 0;            
-        }
-        else if (xmlStrcasestr(text,(xmlChar *)"-inf")){
-            *value = -DINF;
-            xmlFree(text);
-            return 0;            
-        }
-        else if (xmlStrcasestr(text,(xmlChar *)"+inf")
-                 || xmlStrcasestr(text,(xmlChar *)"inf")){
-            *value = DINF;
-            xmlFree(text);
-            return 0;            
-        }        
-        if ( rrd_strtodbl((char *)text,NULL, &temp, NULL) != 2 ){
-            rrd_set_error("ling %d: get_xml_double from '%s' %s",
-                          xmlTextReaderGetParserLineNumber(reader),
-                          text,rrd_strerror(errno));
-            xmlFree(text);
-            return -1;
-        }
-        xmlFree(text);        
-        *value = temp;
-        return 0;
+    xmlChar  *text;
+    double    temp;
+
+    if ((text = get_xml_text(reader)) == NULL)
+        return -1;
+    if (!parse_xml_special((char *) text, &temp)
+        && rrd_strtodbl((char *) text, NULL, &temp, NULL) != 2) {
+        rrd_set_error("line %d: '%s' is not a number",
+                      xmlTextReaderGetParserLineNumber(reader), text);
+        xmlFree(text);
+        return -1;
     }
-    return -1;
+    xmlFree(text);
+    *value = temp;
+    return 0;
 } /* get_xml_double */
 
 
