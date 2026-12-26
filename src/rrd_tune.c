@@ -39,6 +39,7 @@
  *
  *****************************************************************************/
 
+#include <limits.h>
 #include <stdlib.h>
 #include <locale.h>
 
@@ -59,9 +60,9 @@ enum tune_value_kind {
 };
 
 /* A parameter of a Holt-Winters or FAILURES RRA.  Entries with an option
-   letter belong to the old options, which tune the one RRA of cf[0] or
-   cf[1]; entries without one are the names RRA#<index>:<name>=<value>
-   takes. */
+   letter belong to the old options, which tune the first RRA of cf[0],
+   or of cf[1] when there is none; entries without one are the names
+   RRA#<index>:<name>=<value> takes. */
 typedef struct tune_param {
     int       opt;
     const char *optname;
@@ -208,7 +209,7 @@ done:
 	rrd_clear_error();
         
         if (e) {
-            rrd_set_error(e);
+            rrd_set_error("%s", e);
             free(e);
         } else
             rrd_set_error("error message was lost (out of memory)");
@@ -267,15 +268,69 @@ int rrd_tune_r(
     int       smoothing_window = 0;
     const char **modify_argv = NULL;
     int       modify_argc = 0;
+    int       rewrite;
     int       arg_idx;
 
     /* Fix CWE-457 */
     memset(&rrd, 0, sizeof(rrd_t));
     rrd_init(&rrd);
+
+    /* Structural changes replace the file. Keep all preceding edits
+       private until handle_modify has checked the final dependencies.
+       Without mmap, RRD_READVALUES already gives us a private copy. */
+    optparse_init(&options, argc, argv);
+    while ((opt = optparse_long(&options, longopts, NULL)) != -1) {
+        if (opt == '?') {
+            rrd_set_error("%s", options.errmsg);
+            goto done;
+        }
+        if (opt == 't') {
+            char     *end;
+            long      step;
+
+            errno = 0;
+            step = strtol(options.optarg, &end, 10);
+            if (errno || *end || step <= 0 || step > INT_MAX) {
+                rrd_set_error("invalid step '%s'", options.optarg);
+                goto done;
+            }
+            opt_newstep = (int) step;
+        }
+    }
+    modify_argv = (const char **) malloc(sizeof(char *) * (options.argc + 1));
+    if (modify_argv == NULL) {
+        rrd_set_error("out of memory");
+        goto done;
+    }
+    for (arg_idx = options.optind + 1; arg_idx < options.argc; arg_idx++) {
+        if (!is_rra_param_arg(options.argv[arg_idx]))
+            modify_argv[modify_argc++] = options.argv[arg_idx];
+    }
+    rewrite = modify_argc > 0 || opt_newstep > 0;
     rrd_file = rrd_open(in_filename, &rrd, RRD_READWRITE | RRD_LOCK |
+                                           (rewrite ? RRD_PRIVATE : 0) |
                                            RRD_READAHEAD | RRD_READVALUES);
     if (rrd_file == NULL) {
 	goto done;
+    }
+
+    /* The file has this step already: nothing to do for --step. Without
+       another structural change, open the file again so that the other
+       options are written in place. */
+    if (opt_newstep > 0
+        && (unsigned long) opt_newstep == rrd.stat_head->pdp_step) {
+        opt_newstep = -1;
+        if (modify_argc == 0) {
+            rewrite = 0;
+            rrd_close(rrd_file);
+            rrd_free(&rrd);
+            rrd_init(&rrd);
+            rrd_file = rrd_open(in_filename, &rrd, RRD_READWRITE | RRD_LOCK |
+                                                   RRD_READAHEAD |
+                                                   RRD_READVALUES);
+            if (rrd_file == NULL)
+                goto done;
+        }
     }
 
     /* Check the Holt-Winters options and the RRA#<index>:<name>=<value>
@@ -290,7 +345,7 @@ int rrd_tune_r(
        file.  Rewrite such a file in the current layout first, as
        rrdtool restore does, then tune the rewritten file. */
     if (atoi(rrd.stat_head->version) < atoi(RRD_VERSION3)
-        && smoothing_window) {
+        && smoothing_window && !rewrite) {
         char      old_version[sizeof(rrd.stat_head->version)];
 
         /* write_rrd() relabels the header in memory; with mmap that
@@ -438,7 +493,8 @@ int rrd_tune_r(
                 /* ds_match handles it own errors */
 		goto done;
             }
-            reset_aberrant_coefficients(&rrd, rrd_file, (unsigned long) ds);
+            reset_aberrant_coefficients(&rrd, rewrite ? NULL : rrd_file,
+                                        (unsigned long) ds);
             if (rrd_test_error()) {
 		goto done;
             }
@@ -449,8 +505,6 @@ int rrd_tune_r(
                 goto done;
             break;
 	case 't':
-	    opt_newstep = atoi(options.optarg);
-	    break;
 	case 'D':
 	    // ignore, handled in previous argv parsing round
 	    break;
@@ -467,7 +521,7 @@ int rrd_tune_r(
     }
     optcnt += change_cnt;
 
-    if (optcnt > 0) {
+    if (optcnt > 0 && !rewrite) {
         rrd_seek(rrd_file, 0, SEEK_SET);
         rrd_write(rrd_file, rrd.stat_head, sizeof(stat_head_t) * 1);
         rrd_write(rrd_file, rrd.ds_def,
@@ -503,24 +557,13 @@ int rrd_tune_r(
 
                 rpn_compact2str((rpn_cdefds_t *) &
                                 (rrd.ds_def[i].par[DS_cdef]), rrd.ds_def,
-                                &buffer);
+                                rrd.stat_head->ds_cnt, &buffer);
                 printf("DS[%s] typ: %s\tcdef: %s\n", rrd.ds_def[i].ds_nam,
                        rrd.ds_def[i].dst, buffer);
                 if (buffer) free(buffer);
             }
     }
 
-    /* the RRA#<index>:<name>=<value> arguments are done; hand the
-       structural changes to rrd_modify, which rewrites the file */
-    modify_argv = (const char **) malloc(sizeof(char *) * (options.argc + 1));
-    if (modify_argv == NULL) {
-        rrd_set_error("out of memory");
-        goto done;
-    }
-    for (arg_idx = options.optind + 1; arg_idx < options.argc; arg_idx++) {
-        if (!is_rra_param_arg(options.argv[arg_idx]))
-            modify_argv[modify_argc++] = options.argv[arg_idx];
-    }
     if (handle_modify(&rrd, in_filename, modify_argc, modify_argv, 0,
                       opt_newstep) < 0)
         goto done;
@@ -691,8 +734,10 @@ static int tune_rra_fits(
     return cf == param->cf[0] || cf == param->cf[1];
 }
 
-/* Find the one RRA an old option tunes.  When several RRAs fit, the
-   option cannot know which one is meant; it names them and points to
+/* Find the RRA an old option tunes: the first RRA of cf[0], or when
+   there is none, the first of cf[1].  This is what tune always did, so
+   --alpha prefers HWPREDICT over MHWPREDICT.  The other RRAs of a file
+   with several Holt-Winters sets are reached with
    RRA#<index>:<name>=<value>. */
 static int tune_find_rra(
     const rrd_t *rrd,
@@ -700,38 +745,18 @@ static int tune_find_rra(
     unsigned long *rra_idx)
 {
     unsigned long i;
-    unsigned long found = 0;
-    char      list[256] = "";
-    size_t    len = 0;
-    int       n;
+    int       k;
 
-    for (i = 0; i < rrd->stat_head->rra_cnt; i++) {
-        if (!tune_rra_fits(rrd, i, param))
-            continue;
-        if (found == 0)
-            *rra_idx = i;
-        if (len < sizeof(list) - 32) {
-            n = snprintf(list + len, sizeof(list) - len, "%sRRA#%lu",
-                         found > 0 ? ", " : "", i);
-            if (n > 0)
-                len += (size_t) n;
-        } else if (len < sizeof(list)) {
-            snprintf(list + len, sizeof(list) - len, ", ...");
-            len = sizeof(list);
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < rrd->stat_head->rra_cnt; i++) {
+            if (rrd_cf_conv(rrd->rra_def[i].cf_nam) == param->cf[k]) {
+                *rra_idx = i;
+                return 0;
+            }
         }
-        found++;
     }
-    if (found == 0) {
-        rrd_set_error("%s", param->missing);
-        return -1;
-    }
-    if (found > 1) {
-        rrd_set_error("%s fits %lu RRAs (%s); "
-                      "use RRA#<index>:%s=<value> to tune one of them",
-                      param->optname, found, list, param->name);
-        return -1;
-    }
-    return 0;
+    rrd_set_error("%s", param->missing);
+    return -1;
 }
 
 /* Check an old option and, with apply set, make the change */
@@ -883,6 +908,151 @@ static int tune_parse_rra_param(
     return 0;
 }
 
+/* Check the value of --minimum or --maximum: a number or U. */
+static int tune_limit_ok(
+    const char *arg)
+{
+    char      name[DS_NAM_SIZE];
+    char      value[41];
+    double    number;
+
+    return sscanf(arg, DS_NAM_FMT ":%40[U0-9.e+-]", name, value) == 2
+        && (strcmp(value, "U") == 0
+            || rrd_strtodbl(value, NULL, &number, NULL) == 2);
+}
+
+/* COMPUTE stores its program in the same slots as the heartbeat and
+   limits of a regular data source. So a DS can not become COMPUTE, a DS
+   that stays COMPUTE has no heartbeat or limits, and a COMPUTE DS that gets
+   another type needs all three. Check this, and the arguments of all options
+   that name a DS, before the first write: an error between two options
+   would leave the bytes of a program as limits.
+   A rename affects how the remaining options resolve their names. */
+static int tune_check_ds(
+    rrd_t *rrd,
+    int argc,
+    const char **argv,
+    const struct optparse_long *longopts)
+{
+    enum { SET_HEARTBEAT = 1, SET_MIN = 2, SET_MAX = 4, SET_ALL = 7 };
+    struct optparse options;
+    rrd_t     view = *rrd;
+    size_t    count = rrd->stat_head->ds_cnt;
+    unsigned char *set = calloc(count, 1);
+    int       opt;
+    int       rc = -1;
+    size_t    i;
+
+    view.ds_def = calloc(count, sizeof(ds_def_t));
+    if (view.ds_def == NULL || set == NULL) {
+        rrd_set_error("out of memory");
+        goto done;
+    }
+    memcpy(view.ds_def, rrd->ds_def, count * sizeof(ds_def_t));
+
+    optparse_init(&options, argc, argv);
+    while ((opt = optparse_long(&options, longopts, NULL)) != -1) {
+        char      name[DS_NAM_SIZE];
+        char      target[DS_NAM_SIZE];
+        char      dst[DST_SIZE];
+        long      ds, heartbeat;
+
+        switch (opt) {
+        case 'h':
+            if (sscanf(options.optarg, DS_NAM_FMT ":%ld", name,
+                       &heartbeat) != 2) {
+                rrd_set_error("invalid arguments for heartbeat");
+                goto done;
+            }
+            break;
+        case 'i':
+            if (!tune_limit_ok(options.optarg)) {
+                rrd_set_error("invalid arguments for minimum ds value");
+                goto done;
+            }
+            break;
+        case 'a':
+            if (!tune_limit_ok(options.optarg)) {
+                rrd_set_error("invalid arguments for maximum ds value");
+                goto done;
+            }
+            break;
+        case 'd':
+            if (sscanf(options.optarg, DS_NAM_FMT ":" DST_FMT, name,
+                       dst) != 2) {
+                rrd_set_error("invalid arguments for data source type");
+                goto done;
+            }
+            break;
+        case 'r':
+            if (sscanf(options.optarg, DS_NAM_FMT ":" DS_NAM_FMT, name,
+                       target) != 2) {
+                rrd_set_error("invalid arguments for data source type");
+                goto done;
+            }
+            break;
+        case 'b':
+            break;
+        default:
+            continue;
+        }
+        if (sscanf(options.optarg, DS_NAM_FMT, name) != 1) {
+            rrd_set_error("invalid argument for aberrant-reset");
+            goto done;
+        }
+        ds = ds_match(&view, name);
+        if (ds < 0)
+            goto done;
+
+        switch (opt) {
+        case 'h':
+            set[ds] |= SET_HEARTBEAT;
+            break;
+        case 'i':
+            set[ds] |= SET_MIN;
+            break;
+        case 'a':
+            set[ds] |= SET_MAX;
+            break;
+        case 'd':
+            if ((int) dst_conv(dst) == -1)
+                goto done;
+            if (strcmp(dst, "COMPUTE") == 0
+                && strcmp(view.ds_def[ds].dst, "COMPUTE") != 0) {
+                rrd_set_error("cannot change data source %s from %s to %s",
+                              name, view.ds_def[ds].dst, dst);
+                goto done;
+            }
+            strcpy(view.ds_def[ds].dst, dst);
+            break;
+        case 'r':
+            strcpy(view.ds_def[ds].ds_nam, target);
+            break;
+        }
+    }
+    for (i = 0; i < count; i++) {
+        if (strcmp(rrd->ds_def[i].dst, "COMPUTE") != 0)
+            continue;
+        if (strcmp(view.ds_def[i].dst, "COMPUTE") == 0) {
+            if (set[i] != 0) {
+                rrd_set_error("cannot set heartbeat or limits on COMPUTE "
+                              "DS %s", view.ds_def[i].ds_nam);
+                goto done;
+            }
+        } else if (set[i] != SET_ALL) {
+            rrd_set_error("cannot change data source %s from COMPUTE to %s "
+                          "without a heartbeat, a minimum and a maximum",
+                          view.ds_def[i].ds_nam, view.ds_def[i].dst);
+            goto done;
+        }
+    }
+    rc = 0;
+done:
+    free(set);
+    free(view.ds_def);
+    return rc;
+}
+
 /* Check the old Holt-Winters options and parse the
    RRA#<index>:<name>=<value> arguments, all before tune changes anything:
    with mmap the header is the file itself, so an error half way through
@@ -902,6 +1072,9 @@ static int tune_prepare(
     int       opt;
     int       i;
     unsigned long cnt = 0;
+
+    if (tune_check_ds(rrd, argc, argv, longopts) != 0)
+        return -1;
 
     optparse_init(&options, argc, argv);
     while ((opt = optparse_long(&options, longopts, NULL)) != -1) {

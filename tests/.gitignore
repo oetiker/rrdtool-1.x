@@ -7,17 +7,26 @@
 /compat-cloexec
 
 /rrd-open-security
+/graph-arg-leak
 /lastupdate-v
 /mock-rados-bounds
 /fetch-empty-security
+/restore-text
 /.libs/
 /graph-security
+/rpn-failures
+/modify-failures
 /daemon-fetch-security
 /tune-legacy-version
+/verify-failures
 /tune-daemon-error
+/numeric-limits
+/hw-failures
 /tune-legacy-aberrant
 /client-header-standalone
 /rrd-client-api
+/client-response-parsing
+/rrd-fetch-r2
 
 # scratch output of the tests (removed by make clean)
 /graph*.pdf
