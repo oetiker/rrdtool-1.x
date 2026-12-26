@@ -21,6 +21,10 @@ script_tests += verify
 script_tests += remote-open-error
 script_tests += list-symlink-loop
 script_tests += tune-delrra-data
+script_tests += tune-all-or-nothing
+script_tests += tune-failures-history
+script_tests += tune-aberrant-reset-modify
+script_tests += tune-write-error
 
 EXTRA_DIST = Makefile.am \
 	functions $(script_tests) \
