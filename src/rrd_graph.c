@@ -1086,6 +1086,62 @@ int rrd_reduce_data(
 }
 
 
+/* Fetch through rrdcached for DEF i, whose fetch key is `key'. Ask only
+ * for the data sources that the DEFs sharing this fetch use, and for the
+ * DEF's step. If that fails, try once more for all data sources: that is
+ * what the local path reads, so a DS missing from the file is then
+ * reported (or, with ALLOW_MISSING_DS, filled with unknowns) per DEF by
+ * the caller, and the other DEFs on the file keep their data. */
+static int data_fetch_daemon(
+    image_desc_t *im,
+    int i,
+    const char *key,
+    unsigned long *ft_step)
+{
+    const char **names;
+    unsigned long names_cnt = 0;
+    int       j, k;
+    int       status;
+
+    names = malloc(sizeof(*names) * im->gdes_c);
+    for (j = i; names != NULL && j < (int) im->gdes_c; j++) {
+        char     *key_j;
+        int       same;
+
+        /* DEFs after i have not been fetched yet, so their key is still
+         * the one they will be looked up with */
+        if (im->gdes[j].gf != GF_DEF
+            || strcmp(im->gdes[j].rrd, im->gdes[i].rrd) != 0)
+            continue;
+        key_j = gdes_fetch_key(im->gdes[j]);
+        same = key_j != NULL && strcmp(key_j, key) == 0;
+        free(key_j);
+        if (!same)
+            continue;
+        for (k = 0; k < (int) names_cnt; k++)
+            if (strcmp(names[k], im->gdes[j].ds_nam) == 0)
+                break;
+        if (k == (int) names_cnt)
+            names[names_cnt++] = im->gdes[j].ds_nam;
+    }
+
+    /* rrdc_fetch_r2() only changes start, end and step on success */
+    for (;;) {
+        status = rrdc_fetch_r2(im->gdes[i].rrd,
+                               cf_to_string(im->gdes[i].cf),
+                               &im->gdes[i].start, &im->gdes[i].end, ft_step,
+                               names_cnt, names,
+                               &im->gdes[i].ds_cnt,
+                               &im->gdes[i].ds_namv, &im->gdes[i].data);
+        if (status == 0 || names_cnt == 0)
+            break;
+        rrd_clear_error();
+        names_cnt = 0;
+    }
+    free(names);
+    return status;
+}
+
 /* get the data required for the graphs from the
    relevant rrds ... */
 
@@ -1100,13 +1156,19 @@ int data_fetch(
         if (im->gdes[i].gf != GF_DEF)
             continue;
 
+        /* graphv --add-jsontime processes the DEFs again. Keep each
+         * existing allocation and its owner, even when another DEF for
+         * this RRD has replaced its entry in rrd_map. */
+        if (im->gdes[i].data != NULL)
+            continue;
+
         /* do we have it already ? */
         gpointer  value;
         char     *key = gdes_fetch_key(im->gdes[i]);
         gboolean  ok =
             g_hash_table_lookup_extended(im->rrd_map, key, NULL, &value);
-        free(key);
         if (ok) {
+            free(key);
             ii = GPOINTER_TO_INT(value);
             im->gdes[i].start = im->gdes[ii].start;
             im->gdes[i].end = im->gdes[ii].end;
@@ -1119,6 +1181,11 @@ int data_fetch(
             unsigned long ft_step = im->gdes[i].step;   /* ft_step will record what we got from fetch */
             const char *rrd_daemon;
             int       status;
+
+            /* remember that we got this one, under the key it was looked
+             * up with: the fetch changes the DEF's step, and with it the
+             * key (rrd_map owns the key from here) */
+            g_hash_table_insert(im->rrd_map, key, GINT_TO_POINTER(i));
 
             if (im->gdes[i].daemon[0] != 0)
                 rrd_daemon = im->gdes[i].daemon;
@@ -1135,13 +1202,7 @@ int data_fetch(
              * If there is no connection, for example because no daemon address
              * was specified, (try to) use the local file directly. */
             if (rrdc_is_connected(rrd_daemon)) {
-                status = rrdc_fetch(im->gdes[i].rrd,
-                                    cf_to_string(im->gdes[i].cf),
-                                    &im->gdes[i].start,
-                                    &im->gdes[i].end,
-                                    &ft_step,
-                                    &im->gdes[i].ds_cnt,
-                                    &im->gdes[i].ds_namv, &im->gdes[i].data);
+                status = data_fetch_daemon(im, i, key, &ft_step);
                 if (status != 0) {
                     if (im->extra_flags & ALLOW_MISSING_DS) {
                         rrd_clear_error();
@@ -1216,6 +1277,8 @@ int data_fetch(
              * all-unknown data instead of indexing the fetched rows with
              * ds == -1, and do not cache it: other DEFs on the same file
              * must still get the real data. */
+            if (!ok)
+                g_hash_table_remove(im->rrd_map, key);  /* frees key */
             if (im->gdes[i].data_first) {
                 for (ii = 0; ii < (int) im->gdes[i].ds_cnt; ii++)
                     free(im->gdes[i].ds_namv[ii]);
@@ -1236,9 +1299,6 @@ int data_fetch(
             im->gdes[i].ds = 0;
             continue;
         }
-        // remember that we already got this one
-        g_hash_table_insert(im->rrd_map, gdes_fetch_key(im->gdes[i]),
-                            GINT_TO_POINTER(i));
     }
     return 0;
 }
@@ -1331,11 +1391,20 @@ int data_calc(
             }
             break;
         case GF_CDEF:
+            /* graphv --add-jsontime runs data_calc a second time; the
+             * CDEF owns the buffer from the first pass */
+            if (im->gdes[gdi].data_first) {
+                free(im->gdes[gdi].data);
+                im->gdes[gdi].data = NULL;
+            }
             im->gdes[gdi].ds_cnt = 1;
             im->gdes[gdi].ds = 0;
             im->gdes[gdi].data_first = 1;
             im->gdes[gdi].start = 0;
             im->gdes[gdi].end = 0;
+            /* Rebuilding the time range also discards any SHIFT from
+             * the first pass. Do not subtract it again at GF_SHIFT. */
+            im->gdes[gdi].shift = 0;
             steparray = NULL;
             stepcnt = 0;
             dataidx = -1;
@@ -3516,6 +3585,7 @@ int grid_paint(
                  image_title.lines[j] ? image_title.lines[j] : "");
         j++;
     }
+    graph_title_free(&image_title);
 
     /* rrdtool 'logo' */
     if (!(im->extra_flags & NO_RRDTOOL_TAG)) {
@@ -3616,15 +3686,18 @@ int grid_paint(
                                         [TEXT_PROP_LEGEND].font_desc,
                                         im->tabwidth, im->gdes[i].legend);
 
+                /* rrd_info_push copies string values */
                 val.u_str = sprintf_alloc("%s", im->gdes[i].legend);
                 grinfo_push(im,
                             sprintf_alloc("legend[%ld]", legend_cnt),
                             RD_I_STR, val);
+                free(val.u_str);
                 val.u_str = sprintf_alloc("%.0f,%.0f,%.0f,%.0f",
                                           X0, Y0 - h, X0 + w, Y0);
                 grinfo_push(im,
                             sprintf_alloc("coords[%ld]", legend_cnt),
                             RD_I_STR, val);
+                free(val.u_str);
                 legend_cnt++;
             }
             /* The legend for GRAPH items starts with "M " to have
@@ -3850,6 +3923,7 @@ int graph_size_location(
         Ytitle =
             im->text_prop[TEXT_PROP_TITLE].size * (image_title.count +
                                                    1) * 1.6;
+        graph_title_free(&image_title);
     } else {
         // we have no title; get a little clearing from the top
         Ytitle = Yspacing;
@@ -5251,6 +5325,11 @@ rrd_info_t *rrd_graph_v(
         grinfo_push(&im, sprintf_alloc("image"), RD_I_BLO, img);
     }
     if (im.extra_flags & FORCE_JSONTIME) {
+        /* grinfo has its own copy of the image, and rrd_graph_xport puts
+         * the JSON in rendered_image */
+        free(im.rendered_image);
+        im.rendered_image = NULL;
+        im.rendered_image_size = 0;
         im.imgformat = IF_JSONTIME;
         if (rrd_graph_xport(&im)) {
 	        rrd_infoval_t img;
@@ -6904,6 +6983,8 @@ image_title_t graph_title_split(
 
     char     *consumed = strdup(title); /* allocates copy */
 
+    retval.buf = consumed;
+
     do {
         /*
            search for next delimiter occurrence in the title,
@@ -6942,7 +7023,8 @@ image_title_t graph_title_split(
         }
 
         // move the consumed pointer past any delimiter, so we can loop around again
-        consumed = consumed + found_size;
+        if (found_pos)
+            consumed += found_size;
     }
     // must not create more than MAX lines, so must stop splitting
     // either when we hit the max, or have no other delimiter
@@ -6952,4 +7034,13 @@ image_title_t graph_title_split(
     retval.count = count;
 
     return retval;
+}
+
+void graph_title_free(
+    image_title_t *title)
+{
+    free(title->lines);
+    free(title->buf);
+    title->lines = NULL;
+    title->buf = NULL;
 }
