@@ -18,6 +18,7 @@ script_tests += security-rrdcached-response-bounds
 script_tests += cached-recvline-eof
 script_tests += json-output cached-json-output
 script_tests += verify
+script_tests += cached-dump-access
 script_tests += remote-open-error
 script_tests += list-symlink-loop
 script_tests += restore-number-words

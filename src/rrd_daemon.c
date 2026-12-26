@@ -1939,6 +1939,13 @@ static int handle_request_dump(
         return send_response(sock, RESP_ERR, "%s\n", rrd_strerror(ENOMEM));
     }
 
+    if (!check_file_access(filepath, sock)) {
+        rc = send_response(sock, RESP_ERR, "%s: %s\n", filepath,
+                           rrd_strerror(EACCES));
+        free(filepath);
+        return rc;
+    }
+
     struct stat statbuf;
     memset(&statbuf, 0, sizeof(statbuf));
     if (stat(filepath, &statbuf) != 0 || !S_ISREG(statbuf.st_mode)) {

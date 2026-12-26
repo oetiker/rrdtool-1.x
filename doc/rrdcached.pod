@@ -284,7 +284,8 @@ specified as:
 
 Only permit writes into the base directory specified in B<-b> (and any
 sub-directories).  This does B<NOT> detect symbolic links.  Paths
-containing C<../> will also be blocked.
+containing C<../> will also be blocked.  Commands that read an RRD file, such
+as B<FETCH>, B<INFO> and B<DUMP>, are limited in the same way.
 
 =item B<-R>
 
