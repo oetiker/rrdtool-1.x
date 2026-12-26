@@ -3140,10 +3140,16 @@ int rrd_client_dump(
         }
     }
 
-    if (!is_xml && response_len > 0) {
-        // the connection ended in the middle of a status line
-        chomp(resp_buffer);
-        rrd_set_error("rrdc_dump: failed to dump: %s", resp_buffer);
+    if (!is_xml) {
+        // the connection ended before the dump began: with no reply at
+        // all, or in the middle of a status line
+        if (response_len > 0) {
+            chomp(resp_buffer);
+            rrd_set_error("rrdc_dump: failed to dump: %s", resp_buffer);
+        } else {
+            rrd_set_error("rrdc_dump: rrdcached closed the connection "
+                          "without a reply");
+        }
         return -1;
     }
 
