@@ -50,6 +50,7 @@ AM_TESTS_ENVIRONMENT = \
 	TOP_BUILDDIR=${abs_top_builddir} ; export TOP_BUILDDIR ;
 
 script_tests += update-compute-only
+script_tests += tune-smoothing-window-v3
 
 CLEANFILES = *.rrd info-cached1.xml \
 	ct.out dur.out graph1.out graph1.output.out graph2.output.out \
