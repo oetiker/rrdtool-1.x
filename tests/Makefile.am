@@ -50,6 +50,7 @@ AM_TESTS_ENVIRONMENT = \
 
 script_tests += update-compute-only
 script_tests += create-seasonal-period
+script_tests += tune-smoothing-window-v3
 
 CLEANFILES = *.rrd info-cached1.xml \
 	ct.out dur.out graph1.out graph1.output.out graph2.output.out \
