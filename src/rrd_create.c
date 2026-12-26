@@ -436,7 +436,8 @@ int parseRRA(
 {
     char     *argvcopy;
     char     *tokptr = "";
-    unsigned short token_idx, period = 0;
+    unsigned short token_idx;
+    long      period;
     int       cf_id = -1;
     int       token_min = 4;
     const char *parsetime_error = NULL;
@@ -658,8 +659,12 @@ int parseRRA(
             case CF_HWPREDICT:
             case CF_MHWPREDICT:
                 /* length of the associated CF_SEASONAL and CF_DEVSEASONAL arrays. */
-                period = atoi(token);
-                if (period > rra_def->row_cnt)
+                period = strtol(token, NULL, 10);
+                if (period < 1)
+                    rrd_set_error
+                        ("Invalid seasonal period %s: must be at least 1",
+                         token);
+                else if ((unsigned long) period > rra_def->row_cnt)
                     rrd_set_error
                         ("Length of seasonal cycle exceeds length of HW prediction array");
                 rra_def->par[RRA_period].u_val = period;
@@ -1123,7 +1128,7 @@ static void parseGENERIC_DS(
 rra_def_t *create_hw_contingent_rras(
     rra_def_t *rra_defs,
     long unsigned int *rra_cnt,
-    unsigned short period,
+    unsigned long period,
     unsigned long hash)
 {
     size_t    old_size;
