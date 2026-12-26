@@ -6,3 +6,5 @@
   "Unable to connect to rrdcached". `graph` with
   `--use-nan-for-all-missing-data` leaves the data of that daemon empty.
   @oetiker
+- On Windows, the message "Unable to connect to rrdcached" now gives the
+  Winsock error number as the reason. @oetiker

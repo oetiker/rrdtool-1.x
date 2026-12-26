@@ -1040,6 +1040,18 @@ static int connect_unix(
 #endif
 }                       /* }}} int connect_unix */
 
+/* The reason why the last socket call failed. Winsock does not set errno:
+ * a failed connect() looked like status 0 there. */
+static int last_socket_error(
+    void)
+{                       /* {{{ */
+#ifdef _WIN32
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}                       /* }}} int last_socket_error */
+
 static int connect_network(
     rrd_client_t *client,
     const char *addr_orig)
@@ -1126,14 +1138,14 @@ static int connect_network(
             socket(ai_ptr->ai_family, ai_ptr->ai_socktype,
                    ai_ptr->ai_protocol);
         if (client->sd < 0) {
-            status = errno;
+            status = last_socket_error();
             client->sd = -1;
             continue;
         }
 
         status = connect(client->sd, ai_ptr->ai_addr, ai_ptr->ai_addrlen);
         if (status != 0) {
-            status = errno;
+            status = last_socket_error();
             close_connection(client);
             continue;
         }
@@ -1142,6 +1154,14 @@ static int connect_network(
     }                   /* for (ai_ptr) */
 
     freeaddrinfo(ai_res);
+
+#ifdef _WIN32
+    if (status != 0) {
+        /* strerror() does not know the Winsock error numbers */
+        rrd_set_error("Winsock error %d", status);
+        return (-1);
+    }
+#endif
 
     return (status);
 }                       /* }}} int connect_network */
