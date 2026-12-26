@@ -5,13 +5,17 @@ on:
   pull_request:
     branches: [ master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
     - name: Install dependencies
       run: |
@@ -21,7 +25,6 @@ jobs:
 
     - name: Build
       run: |
-        V=$(cat VERSION)
         ./bootstrap
         ./configure --prefix=/opt/rrdtool-master
         make
@@ -34,14 +37,14 @@ jobs:
     - name: Test bindings
       run: |
         (cd bindings/perl-shared && make test)
-        (cd bindings/python && sudo chown -R $USER . && PYTHONPATH=/opt/rrdtool-master/lib/python3/site-packages python -m unittest discover -v -s tests -t .)
+        (cd bindings/python && sudo chown -R "$USER" . && PYTHONPATH=/opt/rrdtool-master/lib/python3/site-packages python -m unittest discover -v -s tests -t .)
     - name: Run "rrdcached-tcp"
       continue-on-error: true
       run: |
         make check TESTS_STYLE="rrdcached-tcp"
     - name: Upload rrdcached-tcp test-suite.log
       if: ${{ failure() }}
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: rrdcached-tcp_test-suite.log
         path: tests/test-suite.log
@@ -59,7 +62,7 @@ jobs:
         make check TESTS_STYLE="valgrind-logfile" TESTS="security-create-source-prefill"
     - name: Upload valgrind test-suite.log
       if: ${{ failure() }}
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: valgrind_test-suite.log
         path: tests/test-suite.log
@@ -90,7 +93,7 @@ jobs:
         done
     - name: Upload valgrind logs
       if: ${{ failure() }}
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: valgrind-logs
         path: |
@@ -101,25 +104,59 @@ jobs:
       run: |
         V=$(cat VERSION)
         make dist
-        tar xf rrdtool-$V.tar.gz
-        cd rrdtool-$V
+        tar xf "rrdtool-$V.tar.gz"
+        cd "rrdtool-$V"
         ./configure
         make
         sudo make install
-        cd /opt/rrdtool-$V
+        cd "/opt/rrdtool-$V"
         bin/rrdtool
+
+  sanitizers:
+    name: AddressSanitizer and UBSan
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install autopoint build-essential libtool-bin dc libpango1.0-dev libxml2-dev gettext
+
+    - name: Build
+      run: |
+        ./bootstrap
+        ./configure --disable-perl --disable-python --disable-ruby --disable-lua --disable-tcl --disable-docs \
+                    CFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined' \
+                    LDFLAGS='-fsanitize=address,undefined'
+        make
+
+    - name: Run Checks
+      # Leaks are left to the valgrind runs; any memory error or undefined
+      # behaviour fails the test that hit it.
+      # Some tests provoke a failing allocation, so malloc must return NULL.
+      env:
+        ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:allocator_may_return_null=1
+        UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      run: |
+        make check || { cat tests/test-suite.log; exit 1; }
 
   no-graph:
     name: Build without rrd_graph
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
     - name: Install dependencies
+      timeout-minutes: 10
       run: |
-        sudo apt-get update
-        sudo apt-get install autopoint build-essential libtool-bin gettext libglib2.0-dev libxml2-dev
+        sudo apt-get -o Acquire::Retries=3 \
+          -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+        sudo apt-get -o Acquire::Retries=3 \
+          -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y \
+          autopoint build-essential libtool-bin gettext libglib2.0-dev libxml2-dev
 
     - name: Build
       run: |
