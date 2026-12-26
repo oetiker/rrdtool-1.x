@@ -19,6 +19,7 @@ script_tests += cached-recvline-eof
 script_tests += json-output cached-json-output
 script_tests += verify
 script_tests += cached-dump-access
+script_tests += cached-dump-header
 script_tests += remote-open-error
 script_tests += list-symlink-loop
 script_tests += restore-number-words
