@@ -1062,11 +1062,20 @@ static int parse_tag_ds_cdef(
          * when we get here */
         parseCDEF_DS((char *)cdef, rrd->ds_def + rrd->stat_head->ds_cnt - 1,
                      1, rrd, lookup_DS);
-        xmlFree(cdef);
-        if (rrd_test_error())
+        if (rrd_test_error()) {
+            char     *reason = strdup(rrd_get_error());
+
+            rrd_set_error("cannot restore COMPUTE data source '%s' with "
+                          "expression '%s': %s",
+                          rrd->ds_def[rrd->stat_head->ds_cnt - 1].ds_nam,
+                          (char *) cdef,
+                          reason != NULL ? reason : "out of memory");
+            free(reason);
+            xmlFree(cdef);
             return -1;
-        else            
-            return 0;        
+        }
+        xmlFree(cdef);
+        return 0;
     }
     return -1;
 }                       /* int parse_tag_ds_cdef */
@@ -1444,6 +1453,9 @@ int write_file(
     rrd_t *rrd)
 {
     FILE     *fh;
+
+    if (rrd_check_new_header(file_name, rrd) != 0)
+        return (-1);
 
 #ifdef HAVE_LIBRADOS
     if (strncmp("ceph//", file_name, 6) == 0) {

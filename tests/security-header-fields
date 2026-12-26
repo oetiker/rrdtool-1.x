@@ -69,6 +69,18 @@ check "reject version zero" \
   'substr($_, 4, 5, "0000\0")' \
   "can't handle RRD file version 0000"
 
+# The error text must not be used as a format string.
+check "print a version with percent signs as it is" \
+  'substr($_, 4, 5, "9%n%s")' \
+  "invalid version field"
+check "print a version with a percent sign as it is" \
+  'substr($_, 4, 5, "9%n\0\0")' \
+  "can't handle RRD file version 9%n"
+perl -0777 -pe 'substr($_, 576, 8, pack("Q", 5))' "${BUILD}.rrd" >"${BUILD}-%s%n.rrd"
+$RRDTOOL info "${BUILD}-%s%n.rrd" >"${BUILD}.out" 2>&1
+[ $? -lt 128 ] && grep -qF -- "-%s%n.rrd'" "${BUILD}.out"
+report "print a file name with percent signs as it is"
+
 $RRDTOOL info "${BUILD}.rrd" >/dev/null
 report "the unmodified file still opens"
 

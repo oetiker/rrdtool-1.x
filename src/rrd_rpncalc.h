@@ -85,12 +85,16 @@ short     rpn_compact(
     short *count);
 rpnp_t   *rpn_expand(
     rpn_cdefds_t *rpnc);
-int       rpn_compact_check(
+int       rpn_compact_usable(
     const rpn_cdefds_t *rpnc,
+    unsigned long ds_cnt);
+void      rpn_keep_missing_ds(
+    ds_def_t *ds_def,
     unsigned long ds_cnt);
 void      rpn_compact2str(
     rpn_cdefds_t *rpnc,
     ds_def_t *ds_def,
+    unsigned long ds_cnt,
     char **str);
 rpnp_t   *rpn_parse(
     void *key_hash,

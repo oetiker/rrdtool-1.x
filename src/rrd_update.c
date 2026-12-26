@@ -953,8 +953,7 @@ static int _rrd_updatex(
         goto err_free;
     }
     /* rrd_open accepts both conditions so that info, dump and fetch keep
-     * working on files written by released rrdtool tune; update is where
-     * they matter. */
+     * working on such files; update is where they matter. */
     if (rrd_check_hw_dependencies(&rrd) != 0) {
         goto err_close;
     }
@@ -1510,7 +1509,8 @@ static int get_time_from_reading(
         if (!isfinite(tmp) || tmp < 0 ||
             tmp >= ldexp(1.0, sizeof(time_t) * CHAR_BIT - 1)) {
             rrd_set_error("update time is out of range");
-            return -1;
+            /* a time before 1970 is a past update for --skip-past-updates */
+            return tmp < 0 ? -2 : -1;
         }
         *current_time = floor(tmp);
         *current_time_usec = (long) ((tmp - (double) *current_time) * 1e6f);
@@ -1890,7 +1890,12 @@ static int process_pdp_st(
 
     /* process CDEF data sources; remember each CDEF DS can
      * only reference other DS with a lower index number */
-    if (dst_conv(rrd->ds_def[ds_idx].dst) == DST_CDEF) {
+    if (dst_conv(rrd->ds_def[ds_idx].dst) == DST_CDEF
+        && !rpn_compact_usable((rpn_cdefds_t *)
+                               &(rrd->ds_def[ds_idx].par[DS_cdef]),
+                               rrd->stat_head->ds_cnt)) {
+        pdp_temp[ds_idx] = DNAN;
+    } else if (dst_conv(rrd->ds_def[ds_idx].dst) == DST_CDEF) {
         rpnp_t   *rpnp;
 
         rpnp =

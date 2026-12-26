@@ -1,0 +1,58 @@
+#!/bin/bash
+
+# restore and create must not write a file that no rrdtool command can
+# read. The error has to come before the output file is touched.
+
+. "$(dirname "$0")/functions"
+
+[ -n "$RRDCACHED_ADDRESS" ] && exit 77
+WORK=$(mktemp -d "$BUILDDIR/restore-unreadable.XXXXXX") || fail 1 mktemp
+trap 'rm -rf "$WORK"' EXIT
+cd "$WORK" || fail $? "enter $WORK"
+
+$RRDTOOL create good.rrd --start 1000000000 --step 60 \
+	DS:a:GAUGE:120:U:U RRA:AVERAGE:0.5:1:4
+report create
+$RRDTOOL dump good.rrd > good.xml
+report dump
+
+# refuse WHAT SED-EXPRESSION MESSAGE
+function refuse {
+	sed "$2" good.xml > bad.xml
+	cmp -s good.xml bad.xml && fail 1 "$1: the dump was not changed"
+
+	$RRDTOOL restore bad.xml bad.rrd > bad.out 2>&1
+	RC=$?
+	[ $RC -gt 0 ] && [ $RC -lt 128 ]
+	report -s $? "$1: restore fails cleanly (rc=$RC)"
+	grep -q "$3" bad.out
+	report -s $? "$1: restore says why ($(tail -1 bad.out))"
+	[ ! -e bad.rrd ]
+	report "$1: no file is written"
+
+	cp good.rrd keep.rrd
+	$RRDTOOL restore -f bad.xml keep.rrd > bad.out 2>&1 && fail 1 "$1: restore -f succeeded"
+	cmp good.rrd keep.rrd
+	report "$1: restore -f leaves the old file alone"
+}
+
+refuse "zero step" 's,<step>[0-9]*<,<step>0<,' 'pdp_step is zero'
+refuse "zero pdp_per_row" 's,<pdp_per_row>1<,<pdp_per_row>0<,' 'has zero row_cnt/pdp_cnt'
+refuse "unknown version" 's,<version>0003<,<version>0009<,' "can't handle RRD file version 0009"
+
+# the numbers below do not fit a 32-bit long
+if [ -z "$MSYSTEM" ] && [ "$(getconf LONG_BIT)" = 64 ]; then
+	refuse "time span" 's,<pdp_per_row>1<,<pdp_per_row>4611686018427387904<,' \
+		'time span is too large'
+
+	$RRDTOOL create span.rrd --step 60 DS:a:GAUGE:120:U:U \
+		RRA:AVERAGE:0.5:153722867280912931:4 > bad.out 2>&1 && \
+		fail 1 "create accepted an impossible time span"
+	grep -q 'time span is too large' bad.out
+	report "create says why it refuses the time span"
+	[ ! -e span.rrd ]
+	report "create writes no file"
+fi
+
+$RRDTOOL restore good.xml again.rrd && $RRDTOOL dump again.rrd | cmp good.xml -
+report "an unchanged dump is still restored"

@@ -22,8 +22,7 @@ static void *test_realloc(void *ptr, size_t size)
 static int failed;
 #define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); failed = 1; } } while (0)
 
-/* Every operator COMPUTE does not allow, and the name the open-time
- * check of a file reports for it. */
+/* Every operator COMPUTE does not allow. */
 static const struct {
     enum op_en op;
     const char *name;
@@ -40,7 +39,6 @@ int main(void)
 {
     rpn_cdefds_t program[3] = {{0}};
     char *text = NULL;
-    char expected[100];
     size_t i;
 
     program[0].op = OP_NUMBER;
@@ -49,7 +47,7 @@ int main(void)
     program[1].val = 2;
     program[2].op = OP_END;
     fail_at = 2; /* Grow the comma after the first value. */
-    rpn_compact2str(program, NULL, &text);
+    rpn_compact2str(program, NULL, 0, &text);
     CHECK(rrd_test_error() && text != NULL && strcmp(text, "1") == 0,
           "failed growth: kept \"%s\", error \"%s\"", text ? text : "(null)", rrd_get_error());
     free(text);
@@ -58,26 +56,25 @@ int main(void)
     allocations = 0;
     fail_at = 1;
     rrd_clear_error();
-    rpn_compact2str(program, NULL, &text);
+    rpn_compact2str(program, NULL, 0, &text);
     CHECK(text == NULL && strstr(rrd_get_error(), "failed to alloc memory"),
           "failed first allocation: error \"%s\"", rrd_get_error());
     free(text);
 
-    /* A file's COMPUTE program VARIABLE(0) <op> END: the check names the
-     * operator COMPUTE does not allow. */
+    /* A file's COMPUTE program VARIABLE(0) <op> END: update must not
+     * evaluate it when COMPUTE does not allow the operator. */
     fail_at = 0;
     program[0].op = OP_VARIABLE;
     program[0].val = 0;
+    program[1].val = 0;
     program[2].op = OP_END;
     for (i = 0; i < sizeof(forbidden_ops) / sizeof(forbidden_ops[0]); i++) {
         program[1].op = (char) forbidden_ops[i].op;
-        program[1].val = 0;
-        rrd_clear_error();
-        snprintf(expected, sizeof(expected), "COMPUTE program uses operator %s, "
-                 "which COMPUTE does not allow", forbidden_ops[i].name);
-        CHECK(rpn_compact_check(program, 1) == -1
-              && strcmp(rrd_get_error(), expected) == 0,
-              "%s: error \"%s\"", forbidden_ops[i].name, rrd_get_error());
+        CHECK(!rpn_compact_usable(program, 1), "%s: accepted",
+              forbidden_ops[i].name);
     }
+    program[1].op = OP_ABS;
+    CHECK(rpn_compact_usable(program, 1), "ABS: refused");
+    CHECK(!rpn_compact_usable(program, 0), "missing DS: accepted");
     return failed;
 }

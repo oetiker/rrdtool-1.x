@@ -40,7 +40,7 @@ validation rules on an B<RRD>. This allows you to fill a new B<RRD> with
 data available in larger intervals than what you would normally want
 to permit. A B<COMPUTE> data source stores its expression in place of
 the heartbeat, minimum and maximum. B<tune> refuses to set those three
-options for a B<COMPUTE> data source.
+options for a data source that stays B<COMPUTE>.
 
 A second application of the B<tune> function is to set or alter parameters
 used by the specialized function B<RRAs> for aberrant behavior detection.
@@ -86,7 +86,9 @@ Setting I<max> to 'U' will disable this limit.
 =item S<B<--data-source-type>|B<-d> I<ds-name>:I<DST>>
 
 alter the type B<DST> of a data source. A data source cannot be changed
-to or from B<COMPUTE>.
+to B<COMPUTE>. A B<COMPUTE> data source can be changed to another type if
+the same command also sets its B<--heartbeat>, B<--minimum> and
+B<--maximum>; its expression is then lost.
 
 =item S<B<--data-source-rename>|B<-r> I<old-name>:I<new-name>>
 
@@ -185,8 +187,8 @@ time series changes in a drastic and permanent manner.
 =item B<--step>|B<-t> I<newstep>
 
 Changes the step size to I<newstep> seconds. The new step must be a
-positive integer smaller than the current step and divide it exactly.
-This operation rewrites the file.
+positive integer that divides the current step exactly. This operation
+rewrites the file. If the file has this step already, nothing changes.
 
 =item B<--daemon>|B<-D> I<address>
 

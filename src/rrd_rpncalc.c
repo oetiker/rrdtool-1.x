@@ -103,88 +103,87 @@ rpnp_t   *rpn_expand(
     return rpnp;
 }
 
-/* rpn_compute_forbidden_op: the name of an operator that a COMPUTE data
- * source must not use, or NULL if COMPUTE allows it. These operators need
- * the time, the previous value or a series, which update does not provide
- * to a COMPUTE program. create and the open-time check of a file share
- * this list, so a crafted file cannot carry what create refuses. */
-static const char *rpn_compute_forbidden_op(
+/* rpn_compute_forbidden_op: true for the operators create refuses in a
+ * COMPUTE data source. They need the time, the previous value or a series,
+ * which update does not provide to a COMPUTE program. */
+static int rpn_compute_forbidden_op(
     enum op_en op)
 {
     switch (op) {
     case OP_TIME:
-        return "TIME";
     case OP_LTIME:
-        return "LTIME";
     case OP_PREV:
-        return "PREV";
+    case OP_PREV_OTHER:
     case OP_COUNT:
-        return "COUNT";
     case OP_TREND:
-        return "TREND";
     case OP_TRENDNAN:
-        return "TRENDNAN";
     case OP_PREDICT:
-        return "PREDICT";
     case OP_PREDICTSIGMA:
-        return "PREDICTSIGMA";
     case OP_PREDICTPERC:
-        return "PREDICTPERC";
-    /* these could go into COMPUTE with a new file format version */
+        /* these could go into COMPUTE with a new file format version */
     case OP_STEPWIDTH:
-        return "STEPWIDTH";
     case OP_NEWDAY:
-        return "NEWDAY";
     case OP_NEWWEEK:
-        return "NEWWEEK";
     case OP_NEWMONTH:
-        return "NEWMONTH";
     case OP_NEWYEAR:
-        return "NEWYEAR";
+        return 1;
     default:
-        return NULL;
+        return 0;
     }
 }
 
-/* rpn_compact_check: a COMPUTE program read from a file must end within
- * the par array, use only operators rpn_compact2str and rpn_expand know,
- * and refer only to data sources that exist. */
-int rpn_compact_check(
+static int rpn_missing_ds(
+    const rpn_cdefds_t *node,
+    unsigned long ds_cnt)
+{
+    return (node->op == OP_VARIABLE || node->op == OP_PREV_OTHER)
+        && (node->val < 0 || (unsigned long) node->val >= ds_cnt);
+}
+
+/* rpn_compact_usable: true if update can evaluate a COMPUTE program read
+ * from a file. Released versions left programs behind that it can not:
+ * "tune DEL:" removed a DS that a program uses, create accepted PREV(name)
+ * and, before 1.4.8, TREND and PREDICT, and "tune -d <ds>:COMPUTE" took
+ * the bytes of the heartbeat and limits for a program, which gives unknown
+ * operators, an empty program or one without an end. The rest of such a
+ * file is good, so it must open; only this DS has no value. */
+int rpn_compact_usable(
     const rpn_cdefds_t *rpnc,
     unsigned long ds_cnt)
 {
     int       i;
-    const char *forbidden;
 
     for (i = 0; i < DS_CDEF_MAX_RPN_NODES; i++) {
         int       op = (unsigned char) rpnc[i].op;
 
-        if (op == OP_END) {
-            if (i == 0) {
-                rrd_set_error("COMPUTE program is empty");
-                return -1;
-            }
+        if (op == OP_END)
+            return i > 0;
+        if (op > OP_ROUND || rpn_compute_forbidden_op((enum op_en) op)
+            || rpn_missing_ds(&rpnc[i], ds_cnt))
             return 0;
-        }
-        if (op > OP_ROUND) {
-            rrd_set_error("COMPUTE program has unknown operator %d", op);
-            return -1;
-        }
-        forbidden = rpn_compute_forbidden_op((enum op_en) op);
-        if (forbidden != NULL) {
-            rrd_set_error("COMPUTE program uses operator %s, which COMPUTE "
-                          "does not allow", forbidden);
-            return -1;
-        }
-        if ((op == OP_VARIABLE || op == OP_PREV_OTHER)
-            && (rpnc[i].val < 0 || (unsigned long) rpnc[i].val >= ds_cnt)) {
-            rrd_set_error("COMPUTE program refers to DS %d of %lu",
-                          rpnc[i].val, ds_cnt);
-            return -1;
-        }
     }
-    rrd_set_error("COMPUTE program has no end marker");
-    return -1;
+    return 0;
+}
+
+/* rpn_keep_missing_ds: call before data sources are added behind the
+ * ds_cnt existing ones. A COMPUTE program that refers to a DS past the last
+ * one would otherwise start to use the added DS. */
+void rpn_keep_missing_ds(
+    ds_def_t *ds_def,
+    unsigned long ds_cnt)
+{
+    unsigned long ds;
+    int       i;
+
+    for (ds = 0; ds < ds_cnt; ds++) {
+        rpn_cdefds_t *rpnc = (rpn_cdefds_t *) &ds_def[ds].par[DS_cdef];
+
+        if (strcmp(ds_def[ds].dst, "COMPUTE") != 0)
+            continue;
+        for (i = 0; i < DS_CDEF_MAX_RPN_NODES && rpnc[i].op != OP_END; i++)
+            if (rpn_missing_ds(&rpnc[i], ds_cnt))
+                rpnc[i].val = SHRT_MAX;
+    }
 }
 
 /* rpn_compact2str: convert a compact sequence of RPN operator nodes back
@@ -193,15 +192,22 @@ int rpn_compact_check(
  *  rpnc: an array of compact RPN operator nodes
  *  ds_def: a pointer to the data source definition section of an RRD header
  *   for lookup of data source names by index
+ *  ds_cnt: number of entries in ds_def. A program can refer to a DS that is
+ *   gone or hold an operator that does not exist (see rpn_compact_usable);
+ *   these print as MISSING_DS(<index>) and UNKNOWN_OP(<number>), which
+ *   rpn_parse does not accept.
  *  str: out string, memory is allocated by the function, must be freed by the
  *   the caller */
 void rpn_compact2str(
     rpn_cdefds_t *rpnc,
     ds_def_t *ds_def,
+    unsigned long ds_cnt,
     char **str)
 {
     unsigned short i, offset = 0;
     char      buffer[7];    /* short as a string */
+    char      missing[sizeof("MISSING_DS(-32768)")];
+    char      unknown[sizeof("UNKNOWN_OP(255)")];
 
     for (i = 0; i < DS_CDEF_MAX_RPN_NODES && rpnc[i].op != OP_END; i++) {
         /* addop2str sizes the buffer for what it appends, so the comma
@@ -222,15 +228,27 @@ void rpn_compact2str(
             add_op(OP_NUMBER, buffer)
         }
 
+        if ((unsigned char) rpnc[i].op > OP_ROUND) {
+            snprintf(unknown, sizeof(unknown), "UNKNOWN_OP(%u)",
+                     (unsigned int) (unsigned char) rpnc[i].op);
+            if (addop2str(OP_END, OP_END, unknown, str, &offset) != 1)
+                return;
+            continue;
+        }
+
+        if (rpn_missing_ds(&rpnc[i], ds_cnt))
+            snprintf(missing, sizeof(missing), "MISSING_DS(%d)", rpnc[i].val);
+
         if (rpnc[i].op == OP_VARIABLE) {
-            char     *ds_name = ds_def[rpnc[i].val].ds_nam;
+            char     *ds_name = rpn_missing_ds(&rpnc[i], ds_cnt)
+                ? missing : ds_def[rpnc[i].val].ds_nam;
 
             add_op(OP_VARIABLE, ds_name)
         }
 
         if (rpnc[i].op == OP_PREV_OTHER) {
-            char     *ds_name = ds_def[rpnc[i].val].ds_nam;
-
+            char     *ds_name = rpn_missing_ds(&rpnc[i], ds_cnt)
+                ? missing : ds_def[rpnc[i].val].ds_nam;
             char      prev[DS_NAM_SIZE + sizeof("PREV()")];
 
             snprintf(prev, sizeof(prev), "PREV(%s)", ds_name);
@@ -369,9 +387,9 @@ void parseCDEF_DS(
      * occur too often. */
     for (i = 0; rpnp[i].op != OP_END; i++) {
         /* Older releases accepted PREV(name). Keep their dumps
-         * restorable, even though update cannot evaluate it. */
-        if (rpn_compute_forbidden_op(rpnp[i].op) != NULL ||
-            (!restoring && rpnp[i].op == OP_PREV_OTHER)) {
+         * restorable; update stores UNKNOWN for them. */
+        if (rpn_compute_forbidden_op(rpnp[i].op) &&
+            !(restoring && rpnp[i].op == OP_PREV_OTHER)) {
             rrd_set_error
                 ("operators TIME LTIME STEPWIDTH PREV PREV(name) NEW* COUNT TREND TRENDNAN PREDICT PREDICTSIGMA PREDICTPERC are not supported with DS COMPUTE");
             free(rpnp);

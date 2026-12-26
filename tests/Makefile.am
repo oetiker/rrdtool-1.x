@@ -3,18 +3,24 @@ AM_CPPFLAGS = -I$(top_srcdir)/src -I$(top_builddir)/src
 script_tests = modify1 modify2 modify3 modify4 modify5 \
 	tune1 tune2 tune-per-rra tune-value-parse number-special-values graph1 graph2 graphv-jsontime-cdef graph-missing-ds rpn1 \
 	rpn2 rrdcreate dump-restore create-with-source-1 create-with-source-2 \
-	create-with-source-3 create-with-source-4 create-with-source-and-mapping-1 create-from-template-1 dcounter1 \
+	create-with-source-3 create-with-source-4 create-with-source-6 create-with-source-and-mapping-1 create-from-template-1 dcounter1 \
 	vformatter1 xport1 xport2 xport3 list1 \
 	pdp-calc1 graph3 graph4 graph5 graph6 graph7 info-cached1 xport4 epoch1 modify6 cached-path1 cached-lastupdate1 security-header-counts \
 	security-fetch-arithmetic security-fetch-daemon-arithmetic cached-sockpath1 cached-update1 info-cached2 graph-cairo-error \
 	cached-client-api cached-journal-long create-no-overwrite functions-report cached-journal-crash cached-journal-name cached-first-last first-last-error graph-incomplete-file cached-long-line graph-export-open cached-last-exact cached-update-skip-past graph-lazy functions-fail \
-	create-compute-prev
+	create-compute-prev \
+	cached-fetch-r2 cached-fetch-legacy
 
 TESTS = $(script_tests) compat-cloexec rrd-open-security tune-legacy-version tune-daemon-error \
 	client-header-standalone tune-legacy-aberrant
 
 script_tests += security-rrdcached-response-bounds
 script_tests += cached-recvline-eof
+script_tests += json-output cached-json-output
+script_tests += verify
+script_tests += remote-open-error
+script_tests += list-symlink-loop
+script_tests += tune-delrra-data
 
 EXTRA_DIST = Makefile.am \
 	functions $(script_tests) \
@@ -175,6 +181,13 @@ client_response_parsing_SOURCES = test_client_response_parsing.c
 client_response_parsing_LDFLAGS = -static
 client_response_parsing_LDADD = ${top_builddir}/src/librrd.la
 
+# helper for cached-fetch-r2; shared librrd, like rrd-client-api
+if BUILD_RRDCACHED
+check_PROGRAMS += rrd-fetch-r2
+endif
+rrd_fetch_r2_SOURCES = test_fetch_r2.c
+rrd_fetch_r2_LDADD = ${top_builddir}/src/librrd.la -lm
+
 if BUILD_RRDCACHED
 if HAVE_STATIC_LIBRRD
 check_PROGRAMS += daemon-fetch-security
@@ -189,7 +202,9 @@ endif
 endif
 
 script_tests += security-restore-zero-row-cnt security-restore-malformed-row
+script_tests += restore-unreadable-header
 EXTRA_DIST += security-restore-malformed-row.xml
+EXTRA_DIST += test_verify.py
 
 CLEANFILES += security-header-counts.out
 CLEANFILES += cached/*.rrd modify6-testbefore.dump modify6-testafter.dump \
@@ -211,7 +226,9 @@ script_tests += security-compute-ds security-header-fields
 script_tests += security-time-fields tune-reopen
 if BUILD_RRDRESTORE
 script_tests += security-hw-dependencies rrd-open-compat compat-released-tune
+script_tests += hw-manual-example
 endif
+EXTRA_DIST += hw-manual-example.ref
 EXTRA_DIST += compat-released-tune-step.bin compat-released-tune-hw.bin
 CLEANFILES += tune-reopen-partner.out tune-reopen-compute.out \
 	compat-released-tune.out
@@ -234,7 +251,23 @@ check_PROGRAMS += graph-security
 TESTS += graph-security
 endif
 endif
+if HAVE_STATIC_LIBRRD
+check_PROGRAMS += verify-failures
+TESTS += verify-failures
+endif
+verify_failures_SOURCES = test_verify_failures.c
+verify_failures_LDFLAGS = -static
+verify_failures_LDADD = ${top_builddir}/src/librrd.la
 graph_security_SOURCES = test_graph_security.c
+if HAVE_STATIC_LIBRRD
+if BUILD_RRDGRAPH
+check_PROGRAMS += graph-arg-leak
+TESTS += graph-arg-leak
+endif
+endif
+graph_arg_leak_SOURCES = test_graph_arg_leak.c
+graph_arg_leak_LDFLAGS = -static
+graph_arg_leak_LDADD = ${top_builddir}/src/librrd.la
 # Exercise internal graph functions that are not exported by the shared library.
 graph_security_LDFLAGS = -static
 graph_security_LDADD = ${top_builddir}/src/librrd.la

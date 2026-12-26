@@ -311,6 +311,25 @@ int rrd_tune_r(
 	goto done;
     }
 
+    /* The file has this step already: nothing to do for --step. Without
+       another structural change, open the file again so that the other
+       options are written in place. */
+    if (opt_newstep > 0
+        && (unsigned long) opt_newstep == rrd.stat_head->pdp_step) {
+        opt_newstep = -1;
+        if (modify_argc == 0) {
+            rewrite = 0;
+            rrd_close(rrd_file);
+            rrd_free(&rrd);
+            rrd_init(&rrd);
+            rrd_file = rrd_open(in_filename, &rrd, RRD_READWRITE | RRD_LOCK |
+                                                   RRD_READAHEAD |
+                                                   RRD_READVALUES);
+            if (rrd_file == NULL)
+                goto done;
+        }
+    }
+
     /* Check the Holt-Winters options and the RRA#<index>:<name>=<value>
        arguments before anything changes in the file */
     if (tune_prepare(&rrd, argc, argv, longopts, &changes, &change_cnt,
@@ -535,7 +554,7 @@ int rrd_tune_r(
 
                 rpn_compact2str((rpn_cdefds_t *) &
                                 (rrd.ds_def[i].par[DS_cdef]), rrd.ds_def,
-                                &buffer);
+                                rrd.stat_head->ds_cnt, &buffer);
                 printf("DS[%s] typ: %s\tcdef: %s\n", rrd.ds_def[i].ds_nam,
                        rrd.ds_def[i].dst, buffer);
                 if (buffer) free(buffer);
@@ -863,8 +882,25 @@ static int tune_parse_rra_param(
     return 0;
 }
 
+/* Check the value of --minimum or --maximum: a number or U. */
+static int tune_limit_ok(
+    const char *arg)
+{
+    char      name[DS_NAM_SIZE];
+    char      value[41];
+    double    number;
+
+    return sscanf(arg, DS_NAM_FMT ":%40[U0-9.e+-]", name, value) == 2
+        && (strcmp(value, "U") == 0
+            || rrd_strtodbl(value, NULL, &number, NULL) == 2);
+}
+
 /* COMPUTE stores its program in the same slots as the heartbeat and
-   limits of a regular data source. Check all uses before the first write.
+   limits of a regular data source. So a DS can not become COMPUTE, a DS
+   that stays COMPUTE has no heartbeat or limits, and a COMPUTE DS that gets
+   another type needs all three. Check this, and the arguments of all options
+   that name a DS, before the first write: an error between two options
+   would leave the bytes of a program as limits.
    A rename affects how the remaining options resolve their names. */
 static int tune_check_ds(
     rrd_t *rrd,
@@ -872,60 +908,122 @@ static int tune_check_ds(
     const char **argv,
     const struct optparse_long *longopts)
 {
+    enum { SET_HEARTBEAT = 1, SET_MIN = 2, SET_MAX = 4, SET_ALL = 7 };
     struct optparse options;
     rrd_t     view = *rrd;
+    size_t    count = rrd->stat_head->ds_cnt;
+    unsigned char *set = calloc(count, 1);
     int       opt;
     int       rc = -1;
+    size_t    i;
+
+    view.ds_def = calloc(count, sizeof(ds_def_t));
+    if (view.ds_def == NULL || set == NULL) {
+        rrd_set_error("out of memory");
+        goto done;
+    }
+    memcpy(view.ds_def, rrd->ds_def, count * sizeof(ds_def_t));
 
     optparse_init(&options, argc, argv);
     while ((opt = optparse_long(&options, longopts, NULL)) != -1) {
         char      name[DS_NAM_SIZE];
         char      target[DS_NAM_SIZE];
         char      dst[DST_SIZE];
-        long      ds;
-        int       compute;
+        long      ds, heartbeat;
 
-        if (opt != 'h' && opt != 'i' && opt != 'a' && opt != 'd' && opt != 'r')
+        switch (opt) {
+        case 'h':
+            if (sscanf(options.optarg, DS_NAM_FMT ":%ld", name,
+                       &heartbeat) != 2) {
+                rrd_set_error("invalid arguments for heartbeat");
+                goto done;
+            }
+            break;
+        case 'i':
+            if (!tune_limit_ok(options.optarg)) {
+                rrd_set_error("invalid arguments for minimum ds value");
+                goto done;
+            }
+            break;
+        case 'a':
+            if (!tune_limit_ok(options.optarg)) {
+                rrd_set_error("invalid arguments for maximum ds value");
+                goto done;
+            }
+            break;
+        case 'd':
+            if (sscanf(options.optarg, DS_NAM_FMT ":" DST_FMT, name,
+                       dst) != 2) {
+                rrd_set_error("invalid arguments for data source type");
+                goto done;
+            }
+            break;
+        case 'r':
+            if (sscanf(options.optarg, DS_NAM_FMT ":" DS_NAM_FMT, name,
+                       target) != 2) {
+                rrd_set_error("invalid arguments for data source type");
+                goto done;
+            }
+            break;
+        case 'b':
+            break;
+        default:
             continue;
-        if (sscanf(options.optarg, DS_NAM_FMT, name) != 1)
-            continue;
+        }
+        if (sscanf(options.optarg, DS_NAM_FMT, name) != 1) {
+            rrd_set_error("invalid argument for aberrant-reset");
+            goto done;
+        }
         ds = ds_match(&view, name);
         if (ds < 0)
             goto done;
-        compute = strcmp(view.ds_def[ds].dst, "COMPUTE") == 0;
-        if (opt == 'r') {
-            if (sscanf(options.optarg, DS_NAM_FMT ":" DS_NAM_FMT,
-                       name, target) != 2)
-                continue;
-            if (view.ds_def == rrd->ds_def) {
-                size_t count = rrd->stat_head->ds_cnt;
 
-                view.ds_def = calloc(count, sizeof(ds_def_t));
-                if (view.ds_def == NULL) {
-                    rrd_set_error("out of memory");
-                    goto done;
-                }
-                memcpy(view.ds_def, rrd->ds_def, count * sizeof(ds_def_t));
-            }
-            memcpy(view.ds_def[ds].ds_nam, target, strlen(target) + 1);
-        } else if (opt == 'd') {
-            if (sscanf(options.optarg, DS_NAM_FMT ":" DST_FMT, name, dst) != 2)
-                continue;
-            if ((strcmp(dst, "COMPUTE") == 0) != compute) {
+        switch (opt) {
+        case 'h':
+            set[ds] |= SET_HEARTBEAT;
+            break;
+        case 'i':
+            set[ds] |= SET_MIN;
+            break;
+        case 'a':
+            set[ds] |= SET_MAX;
+            break;
+        case 'd':
+            if ((int) dst_conv(dst) == -1)
+                goto done;
+            if (strcmp(dst, "COMPUTE") == 0
+                && strcmp(view.ds_def[ds].dst, "COMPUTE") != 0) {
                 rrd_set_error("cannot change data source %s from %s to %s",
                               name, view.ds_def[ds].dst, dst);
                 goto done;
             }
-        } else if (compute) {
-            rrd_set_error("cannot set heartbeat or limits on COMPUTE DS %s",
-                          name);
+            strcpy(view.ds_def[ds].dst, dst);
+            break;
+        case 'r':
+            strcpy(view.ds_def[ds].ds_nam, target);
+            break;
+        }
+    }
+    for (i = 0; i < count; i++) {
+        if (strcmp(rrd->ds_def[i].dst, "COMPUTE") != 0)
+            continue;
+        if (strcmp(view.ds_def[i].dst, "COMPUTE") == 0) {
+            if (set[i] != 0) {
+                rrd_set_error("cannot set heartbeat or limits on COMPUTE "
+                              "DS %s", view.ds_def[i].ds_nam);
+                goto done;
+            }
+        } else if (set[i] != SET_ALL) {
+            rrd_set_error("cannot change data source %s from COMPUTE to %s "
+                          "without a heartbeat, a minimum and a maximum",
+                          view.ds_def[i].ds_nam, view.ds_def[i].dst);
             goto done;
         }
     }
     rc = 0;
 done:
-    if (view.ds_def != rrd->ds_def)
-        free(view.ds_def);
+    free(set);
+    free(view.ds_def);
     return rc;
 }
 

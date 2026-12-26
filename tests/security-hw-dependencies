@@ -4,8 +4,9 @@
 
 # Holt-Winters RRAs point at their partner RRA by index, and update
 # follows that index without checking it. create, restore and update
-# must refuse an index past the last RRA or at an RRA of the wrong kind;
-# read-only commands do not follow it and keep working.
+# must refuse an index past the last RRA; read-only commands do not follow
+# it and keep working. An index at an RRA of the wrong kind is harmless and
+# exists in many files (see hw-manual-example), so it stays accepted.
 [ -n "$RRDCACHED_ADDRESS" ] && exit 77
 
 BUILD="$BUILDDIR/$(basename "$0")"
@@ -32,10 +33,14 @@ expect_error "create with a SEASONAL index past the last RRA" \
 [ ! -e "${BUILD}-range.rrd" ]
 report "no file left behind"
 
-expect_error "create with a SEASONAL pointing at an AVERAGE RRA" \
-  "not its Holt-Winters partner" \
+for rra in HWPREDICT:20:0.1:0.0035:5:1 SEASONAL:10:0.1:1 DEVSEASONAL:10:0.1:1 \
+    DEVPREDICT:10:1 FAILURES:10:2:3:1; do
+  rm -f "${BUILD}-partner.rrd"
   $RRDTOOL create "${BUILD}-partner.rrd" --step 1 --start 1000000000 \
-  DS:a:GAUGE:10:U:U RRA:AVERAGE:0.5:1:10 RRA:SEASONAL:10:0.1:1
+    DS:a:GAUGE:10:U:U RRA:AVERAGE:0.5:1:10 RRA:$rra &&
+    $RRDTOOL update "${BUILD}-partner.rrd" 1000000001:1 1000000002:2 1000000003:3
+  report "RRA:$rra with an AVERAGE RRA as partner"
+done
 
 # Explicit group from rrdcreate.pod. DEVSEASONAL is RRA number four.
 $RRDTOOL create "${BUILD}-explicit.rrd" --step 5m \
@@ -79,6 +84,12 @@ if [ -z "$MSYSTEM" ] && [ "$(getconf LONG_BIT)" = 64 ]; then
   expect_error "tune on a file with an index past the last RRA" \
     "the HWPREDICT RRA refers to RRA 99, but there are only 5 RRAs" \
     $RRDTOOL tune "${BUILD}-crafted.rrd" DS:b:GAUGE:10:U:U
+  # FAILURES (the last RRA above) follows three links. Its first one leads
+  # to the AVERAGE RRA, whose unused parameter gives the next index.
+  perl -0777 -pi -e 'substr($_, 312, 8, pack("Q", 99999999))' "${BUILD}-partner.rrd"
+  expect_error "update on a file with a second link past the last RRA" \
+    "refers to RRA 99999999, but there are only 2 RRAs" \
+    $RRDTOOL update "${BUILD}-partner.rrd" 1000000004:4
 fi
 
 rm -f "${BUILD}"*.rrd "${BUILD}"*.xml "${BUILD}.out"

@@ -5,7 +5,7 @@
 # A COMPUTE DS keeps its RPN program where other types keep heartbeat,
 # min and max. tune must not switch a DS into or out of COMPUTE, and a
 # COMPUTE program read from a file must be checked before info, dump or
-# update interpret it.
+# update interpret it, without refusing the rest of the file.
 [ -n "$RRDCACHED_ADDRESS" ] && exit 77
 
 BUILD="$BUILDDIR/$(basename "$0")"
@@ -44,12 +44,36 @@ done
 expect_error "tune renamed COMPUTE" "cannot set heartbeat or limits" \
   $RRDTOOL tune "${BUILD}.rrd" -r c:new -i new:0
 cmp "${BUILD}.rrd" "${BUILD}-original.rrd" || fail $? "partial rename"
+# Leaving COMPUTE works when the command sets all three values, in any
+# order, and nothing changes when one is missing or any argument is wrong.
+expect_error "tune COMPUTE to GAUGE without a maximum" \
+  "without a heartbeat, a minimum and a maximum" \
+  $RRDTOOL tune "${BUILD}.rrd" -d c:GAUGE -h c:900 -i c:0
+expect_error "tune COMPUTE to GAUGE with a bad later option" \
+  "invalid arguments for heartbeat" \
+  $RRDTOOL tune "${BUILD}.rrd" -d c:GAUGE -h c:900 -i c:0 -a c:U -h a:x
+expect_error "tune COMPUTE to GAUGE and reset a missing DS" "unknown data source name" \
+  $RRDTOOL tune "${BUILD}.rrd" -d c:GAUGE -h c:900 -i c:0 -a c:U -b nosuch
+cmp "${BUILD}.rrd" "${BUILD}-original.rrd" || fail $? "partial type change"
+cp "${BUILD}.rrd" "${BUILD}-typed.rrd" || fail $? copy
+$RRDTOOL tune "${BUILD}-typed.rrd" -h c:900 -d c:GAUGE -r c:g -i g:0 -a g:U
+report "tune COMPUTE to GAUGE with heartbeat, minimum and maximum"
+$RRDTOOL info "${BUILD}-typed.rrd" >"${BUILD}.out" || fail $? info
+for line in 'ds[g].type = "GAUGE"' 'ds[g].minimal_heartbeat = 900' \
+    'ds[g].min = 0.0000000000e+00' 'ds[g].max = NaN'; do
+  grep -Fixq "$line" "${BUILD}.out" || fail 1 "missing $line: $(cat "${BUILD}.out")"
+done
+$RRDTOOL update "${BUILD}-typed.rrd" 1000000060:1:7
+report "update the new GAUGE"
+
 $RRDTOOL tune "${BUILD}-original.rrd" -r a:new -h new:300 || fail $? "rename"
 $RRDTOOL info "${BUILD}-original.rrd" | grep -qF 'ds[new].minimal_heartbeat = 300'
 report "tune uses the new name after a rename"
 
 $RRDTOOL tune "${BUILD}.rrd" -d a:DERIVE >/dev/null
 report "tune between non-COMPUTE types"
+$RRDTOOL tune "${BUILD}.rrd" -d a:GAUGE >/dev/null
+report "tune back to GAUGE"
 
 $RRDTOOL info "${BUILD}.rrd" | grep -qF 'ds[c].cdef = "a,2,*"'
 report "info prints the COMPUTE program"
@@ -64,55 +88,82 @@ craft () {
   perl -0777 -pi -e "$1" "${BUILD}-crafted.rrd"
 }
 
+# Released versions wrote programs that update can not evaluate. The file
+# must open, with UNKNOWN for that DS and correct values for the others.
+check_unusable () {
+  local what="$1" cdef="$2" command last
+  $RRDTOOL info "${BUILD}-crafted.rrd" >"${BUILD}.out" || fail $? "info: $what"
+  grep -qF "ds[c].cdef = \"$cdef\"" "${BUILD}.out"
+  report -s $? "info: $what: $(grep cdef "${BUILD}.out")"
+  $RRDTOOL dump "${BUILD}-crafted.rrd" >"${BUILD}.xml" || fail $? "dump: $what"
+  grep -qF "<cdef> $cdef </cdef>" "${BUILD}.xml"
+  report "dump: $what"
+  for command in first last lastupdate; do
+    $RRDTOOL $command "${BUILD}-crafted.rrd" >/dev/null
+    report "$command: $what"
+  done
+  $RRDTOOL update "${BUILD}-crafted.rrd" 1000000060:3 1000000120:5
+  report "update: $what"
+  last=$($RRDTOOL fetch "${BUILD}-crafted.rrd" AVERAGE -s 1000000079 -e 1000000080 |
+    awk '$1 == "1000000080:" { print $2 + 0, tolower($3) }')
+  case "$last" in
+    "3.66667 "*nan*) ok "values: $what" ;;
+    *) fail 1 "values: $what: $last" ;;
+  esac
+  $RRDTOOL tune "${BUILD}-crafted.rrd" DEL:c || fail $? "tune DEL:c: $what"
+  ! $RRDTOOL info "${BUILD}-crafted.rrd" | grep -q 'ds\[c\]'
+  report "tune DEL:c: $what"
+}
+expect_no_restore () {
+  expect_error "restore: $1" "cannot restore COMPUTE data source 'c'" \
+    $RRDTOOL restore -f "${BUILD}.xml" "${BUILD}-restored.rrd"
+}
+
 craft 'substr($_, 290, 2, pack("s", 7))'
-for command in info dump; do
-  expect_error "$command with a COMPUTE program naming a missing DS" \
-    "COMPUTE program refers to DS 7 of 2" \
-    $RRDTOOL "$command" "${BUILD}-crafted.rrd"
-done
-expect_error "update with a COMPUTE program naming a missing DS" \
-  "COMPUTE program refers to DS 7 of 2" \
-  $RRDTOOL update "${BUILD}-crafted.rrd" 1000000060:1
-
+check_unusable "missing DS" 'MISSING_DS(7),2,*'
+expect_no_restore "missing DS"
+craft 'substr($_, 290, 2, pack("s", -1))'
+check_unusable "negative DS" 'MISSING_DS(-1),2,*'
 craft 'substr($_, 296, 1, chr(200))'
-expect_error "info with an unknown COMPUTE operator" \
-  "COMPUTE program has unknown operator 200" \
-  $RRDTOOL info "${BUILD}-crafted.rrd"
+check_unusable "unknown operator" 'a,2,UNKNOWN_OP(200)'
+expect_no_restore "unknown operator"
 
-# Operators create refuses in COMPUTE, here in place of MUL (node 2):
-# OP_PREV (3) and OP_TREND (42). update must not run such a program.
+# Operators create refuses in COMPUTE, here in place of MUL (node 2).
 craft 'substr($_, 296, 1, chr(3))'
-for command in info update; do
-  expect_error "$command with PREV in a COMPUTE program" \
-    "COMPUTE program uses operator PREV, which COMPUTE does not allow" \
-    $RRDTOOL "$command" "${BUILD}-crafted.rrd" $([ "$command" = update ] && echo 1000000060:1)
-done
+check_unusable PREV 'a,2,PREV'
 craft 'substr($_, 296, 1, chr(42))'
-for command in info update; do
-  expect_error "$command with TREND in a COMPUTE program" \
-    "COMPUTE program uses operator TREND, which COMPUTE does not allow" \
-    $RRDTOOL "$command" "${BUILD}-crafted.rrd" $([ "$command" = update ] && echo 1000000060:1)
-done
-# create refuses PREV(<ds>) now, but released create wrote it, so open
-# must keep accepting it: OP_PREV_OTHER (36) of DS 0 in place of node 1.
+check_unusable TREND 'a,2,TREND'
+expect_no_restore TREND
+craft 'substr($_, 296, 1, chr(47))'
+check_unusable PREDICT 'a,2,PREDICT'
+
+# PREV(<ds>): OP_PREV_OTHER (36) of DS 0 or 9 in place of node 1.
 craft 'substr($_, 292, 4, pack("Cxs", 36, 0))'
-$RRDTOOL info "${BUILD}-crafted.rrd" | grep -qF 'ds[c].cdef = "a,PREV(a),*"'
-report "info preserves PREV(<ds>) from released create"
-$RRDTOOL dump "${BUILD}-crafted.rrd" | grep -qF '<cdef> a,PREV(a),* </cdef>'
-report "dump preserves PREV(<ds>) from released create"
+check_unusable "PREV(name)" 'a,PREV(a),*'
+craft 'substr($_, 292, 4, pack("Cxs", 36, 9))'
+check_unusable "PREV of a missing DS" 'a,PREV(MISSING_DS(9)),*'
 
 # OP_ADD (8) in all 20 nodes: no end marker inside the par array.
 craft 'substr($_, 288, 80, pack("CxS", 8, 0) x 20)'
-expect_error "info with an unterminated COMPUTE program" \
-  "COMPUTE program has no end marker" \
-  $RRDTOOL info "${BUILD}-crafted.rrd"
-
+check_unusable "no end marker" "$(printf '+,%.0s' {1..19})+"
+expect_no_restore "no end marker"
 # OP_END (32) first: an empty program.
 craft 'substr($_, 288, 1, chr(32))'
-expect_error "info with an empty COMPUTE program" \
-  "COMPUTE program is empty" \
-  $RRDTOOL info "${BUILD}-crafted.rrd"
+check_unusable "empty program" ''
+expect_no_restore "empty program"
+
+# A DS added later must not take the place of the missing one.
+craft 'substr($_, 290, 2, pack("s", 2))'
+$RRDTOOL tune "${BUILD}-crafted.rrd" DS:new:GAUGE:120:U:U
+report "tune adds a DS to a file with a missing DS"
+$RRDTOOL info "${BUILD}-crafted.rrd" | grep -qF 'ds[c].cdef = "MISSING_DS('
+report "the added DS is not the missing one"
+craft 'substr($_, 290, 2, pack("s", 2))'
+$RRDTOOL create "${BUILD}-restored.rrd" --template "${BUILD}-crafted.rrd" DS:new:GAUGE:120:U:U
+report "create from a template with a missing DS"
+$RRDTOOL info "${BUILD}-restored.rrd" | grep -qF 'ds[c].cdef = "MISSING_DS('
+report "a DS added to the template is not the missing one"
 
 fi
 
-rm -f "${BUILD}"*.rrd "${BUILD}.out"
+rm -f "${BUILD}"*.rrd "${BUILD}.out" "${BUILD}.xml"

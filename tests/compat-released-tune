@@ -13,8 +13,7 @@
 #       RRA:AVERAGE:0.5:1:10 RRA:HWPREDICT:20:0.1:0.0035:5
 #     tune DELRRA:0
 #   which leaves every Holt-Winters partner link one RRA too far.
-# Read-only commands must keep working on both so the data stays
-# reachable after an upgrade.
+# Every command must keep working on both after an upgrade.
 [ -n "$RRDCACHED_ADDRESS" ] && exit 77
 [ -n "$MSYSTEM" ] && exit 77 # getconf describes MSYS, not the MinGW binary.
 test "$(getconf LONG_BIT)" = 64 || exit 77
@@ -49,14 +48,12 @@ report "info on a file with stale Holt-Winters links"
 $RRDTOOL dump "${BUILD}-hw.rrd" >"${BUILD}-hw.xml"
 report "dump on a file with stale Holt-Winters links"
 
-# update follows the links, so it must refuse them instead.
-$RRDTOOL update "${BUILD}-hw.rrd" 1000000300:1 >"${BUILD}.out" 2>&1
-status=$?
-[ "$status" -ne 0 ] && [ "$status" -lt 128 ] || \
-  fail 1 "update with stale Holt-Winters links: exit status $status"
-grep -q "not its Holt-Winters partner" "${BUILD}.out" || \
-  fail 1 "update did not explain the stale links: $(cat "${BUILD}.out")"
-ok "update refuses stale Holt-Winters links"
+# The links lead to RRAs of the wrong kind, but not out of the file, so
+# update accepts them as earlier releases did.
+$RRDTOOL update "${BUILD}-hw.rrd" 1000000300:1 1000000600:2
+report "update on a file with stale Holt-Winters links"
+$RRDTOOL lastupdate "${BUILD}-hw.rrd" | grep -qx '1000000600: 2'
+report "update stored the value"
 
 # The dump is the repair path: renumber the links and restore.
 perl -pe 's{<dependent_rra_idx>(\d+)</dependent_rra_idx>}{"<dependent_rra_idx>" . ($1 - 1) . "</dependent_rra_idx>"}e' \
