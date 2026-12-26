@@ -55,8 +55,10 @@ time_t rrd_last(
         return -1;
     }
 
-    rrdc_connect (opt_daemon);
-    if (rrdc_is_connected (opt_daemon))
+    if (rrdc_connect (opt_daemon) != 0)
+        /* a daemon was named but cannot be reached: no local data */
+        lastupdate = -1;
+    else if (rrdc_is_connected (opt_daemon))
         lastupdate = rrdc_last(options.argv[options.optind]);
 
     else

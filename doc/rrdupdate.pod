@@ -32,7 +32,7 @@ Note that depending on the arguments of the current and previous call to
 update, the list may have no entries or a large number of entries.
 
 Since B<updatev> requires direct disk access, the B<--daemon> option cannot be
-used with this command.
+used with this command, and an address in B<RRDCACHED_ADDRESS> is not used.
 
 =item I<filename>
 
@@ -88,9 +88,8 @@ been applied.
 If given, B<RRDtool> will try to connect to the caching daemon L<rrdcached>
 at I<address>. If the connection is successfully established the values will
 be sent to the daemon instead of accessing the files directly. If the
-connection cannot be established it will fall back to direct file-access.
-While this is convenient, it can silently create problems so please read
-the L<warning in the examples|/EXAMPLES>.
+connection cannot be established the command fails and the file is not
+updated.
 
 For a list of accepted formats, see the B<-l> option in the L<rrdcached> manual.
 
@@ -186,13 +185,7 @@ past and the current time as the update times.
 C<rrdtool update --daemon unix:/tmp/rrdd.sock demo4.rrd N:23>
 
 Use the UNIX domain socket C</tmp/rrdd.sock> to contact the caching daemon. If
-the caching daemon is not available, update the file C<demo4.rrd> directly.
-B<WARNING:> Since a relative path is specified, the following disturbing effect
-may occur: If the daemon is available, the file relative to the working
-directory B<of the daemon> is used. If the daemon is not available, the file
-relative to the current working directory of the invoking process is used.
-B<This may update two different files depending on whether the daemon could be
-reached or not.> Don't do relative paths, kids!
+the caching daemon is not available, the command fails.
 
 =back
 

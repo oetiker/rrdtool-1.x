@@ -339,6 +339,15 @@ char *rrd_list(int argc, const char **argv)
 		return NULL;
 	}
 
+	/* a daemon was named but cannot be reached: no local data */
+	if (rrdc_connect (opt_daemon) != 0) {
+		if (opt_daemon != NULL) {
+			free (opt_daemon);
+		}
+
+		return NULL;
+	}
+
 	if( flushfirst ) {
 		status = rrdc_flushall_if_daemon(opt_daemon);
 
@@ -350,8 +359,6 @@ char *rrd_list(int argc, const char **argv)
 			return NULL;
 		}
 	}
-
-	rrdc_connect (opt_daemon);
 
 	if (rrdc_is_connected (opt_daemon)) {
 		list = rrdc_list(recursive, argv[options.optind]);

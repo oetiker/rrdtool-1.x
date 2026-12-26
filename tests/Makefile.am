@@ -20,6 +20,7 @@ script_tests += json-output cached-json-output
 script_tests += verify
 script_tests += cached-dump-access
 script_tests += remote-open-error
+script_tests += unreachable-daemon
 script_tests += list-symlink-loop
 script_tests += restore-number-words
 script_tests += tune-delrra-data
