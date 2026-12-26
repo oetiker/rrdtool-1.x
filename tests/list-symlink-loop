@@ -47,10 +47,14 @@ trap cleanup EXIT
 # Run a command with a time limit and an address space limit, so that a
 # walk that loops fails this test instead of hanging or eating memory.
 # The output goes to the file $OUT, sorted.
+# AddressSanitizer reserves more address space than the limit allows, so
+# a sanitizer build runs with the time limit only.
 OUT=$W/out
+VLIMIT=1048576
+(ulimit -v $VLIMIT; $RRDTOOL --version) >/dev/null 2>&1 || VLIMIT=unlimited
 limited() {
 	(
-		ulimit -v 1048576
+		ulimit -v $VLIMIT
 		if command -v timeout >/dev/null; then
 			timeout 20 "$@"
 		else
@@ -108,7 +112,7 @@ report "list without --recursive still shows symlinked directories"
 make_sock_dir
 SOCK=unix:$RRDTEST_SOCKDIR/`basename $0`.sock
 # the address space limit also holds the daemon in check
-(ulimit -v 1048576; $RRDCACHED -p "$PIDFILE" -l "$SOCK" -b "$B" -B)
+(ulimit -v $VLIMIT; $RRDCACHED -p "$PIDFILE" -l "$SOCK" -b "$B" -B)
 report "start rrdcached"
 for i in 1 2 3 4 5 6 7 8 9 10; do
 	[ -S "${SOCK#unix:}" ] && break

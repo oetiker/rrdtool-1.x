@@ -108,7 +108,6 @@ jobs:
       with:
         files: coverage.info
         disable_search: true
-        fail_ci_if_error: true
         plugins: noop
 
   fuzz:
@@ -145,14 +144,9 @@ jobs:
       run: |
         mkdir -p /tmp/rrd-fuzz-profiles
         tests="security-header-counts rrd-open-security security-restore-zero-row-cnt security-restore-malformed-row dump-restore"
-        for test in hw-failures rpn-failures restore-text cli-failures \
-                    graph-security security-hw-smoothing-window \
-                    security-hw-dependencies security-compute-ds \
-                    update-compute-only verify-json; do
-          if test -f "tests/$test" || test -f "tests/test_${test//-/_}.c"; then
-            tests+=" $test"
-          fi
-        done
+        tests+=" hw-failures rpn-failures restore-text verify-failures"
+        tests+=" graph-security security-hw-smoothing-window"
+        tests+=" security-hw-dependencies security-compute-ds update-compute-only"
         # Graph regressions use fontconfig's process-lifetime cache. Keep
         # leak detection enabled for application allocations.
         printf 'leak:libfontconfig\n' > /tmp/rrd-fuzz-lsan.supp
@@ -166,7 +160,7 @@ jobs:
         for harness in rrd_open_fuzzer rrd_restore_fuzzer; do
           LLVM_PROFILE_FILE="/tmp/rrd-fuzz-profiles/$harness-%p.profraw" \
             bash fuzz/run.sh "fuzz/$harness" "fuzz-state/$harness" \
-              -seed=1 -runs=10000 -timeout=25 -rss_limit_mb=2048 > /dev/null 2>&1 || {
+              -seed=1 -runs=10000 -timeout=25 -rss_limit_mb=2048 || {
               echo "::error::$harness failed"
               status=1
             }
@@ -174,7 +168,7 @@ jobs:
         exit "$status"
 
     - name: Preserve fuzz logs, reproducers, corpus and profiles
-      if: ${{ always() && github.event.repository.private }}
+      if: ${{ failure() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: fuzz-coverage-diagnostics
@@ -194,10 +188,8 @@ jobs:
         # may never reach. Export their mappings as well as the fuzzers'.
         objects=(-object src/rrdtool)
         for binary in tests/hw-failures tests/rpn-failures \
-                      tests/restore-text tests/cli-failures tests/graph-security; do
-          if test -x "$binary"; then
-            objects+=(-object "$binary")
-          fi
+                      tests/restore-text tests/verify-failures tests/graph-security; do
+          objects+=(-object "$binary")
         done
         llvm-cov export -format=lcov \
           -instr-profile=fuzz.profdata \
@@ -240,6 +232,5 @@ jobs:
       with:
         files: fuzz-coverage.info
         disable_search: true
-        fail_ci_if_error: true
         plugins: noop
         flags: fuzz
