@@ -25,6 +25,7 @@ script_tests += remote-open-error
 script_tests += unreachable-daemon
 script_tests += list-symlink-loop
 script_tests += restore-number-words
+script_tests += restore-smoothing-window-v3
 script_tests += graph-missing-short
 script_tests += tune-delrra-data
 script_tests += tune-all-or-nothing
