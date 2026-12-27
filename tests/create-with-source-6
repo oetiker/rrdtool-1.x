@@ -1,0 +1,74 @@
+#!/bin/bash
+
+# create --source from an RRD with a different step takes over the PDP the
+# source is building. Its value and its unknown seconds cover another time
+# span than the PDP of the new RRD, so both have to be converted: with a
+# constant input of 5 no value but 5 may come out.
+
+. $(dirname $0)/functions
+
+PREFIX=$BUILDDIR/$(basename $0)-test
+
+rm -f ${PREFIX}*.rrd
+
+function unknown_sec {
+	$RRDTOOL dump $1 | sed -n 's,.*<unknown_sec> *\([0-9]*\) *</unknown_sec>.*,\1,p'
+}
+
+# values FILE RESOLUTION END: the known values of the archive; Windows may
+# print the exponent with three digits
+function values {
+	$RRDTOOL fetch $1 AVERAGE -r $2 -s 1000000200 -e $3 | tr -d '\r' \
+		| sed -n -e 's/e\([-+]\)0\([0-9][0-9]\)$/e\1\2/' -e 's/^[0-9]*: //p' | grep -v nan
+}
+
+# 200 of the first 250 seconds of the 300 second PDP are unknown
+$RRDTOOL create ${PREFIX}a.rrd --start 1000000400 --step 300 \
+	DS:a:GAUGE:600:U:U RRA:AVERAGE:0.5:1:10
+report create source with unknown seconds
+$RRDTOOL update ${PREFIX}a.rrd 1000000450:5
+report update source with unknown seconds
+
+# no unknown seconds
+$RRDTOOL create ${PREFIX}b.rrd --start 1000000200 --step 300 \
+	DS:a:GAUGE:600:U:U RRA:AVERAGE:0.5:1:10
+report create known source
+$RRDTOOL update ${PREFIX}b.rrd 1000000450:5
+report update known source
+
+for S in a b ; do
+	$RRDTOOL create ${PREFIX}${S}-fine.rrd --source ${PREFIX}${S}.rrd --step 60 \
+		DS:a:GAUGE:120:U:U RRA:AVERAGE:0.5:1:10
+	report "create with a smaller step ($S)"
+
+	UNKNOWN=$(unknown_sec ${PREFIX}${S}-fine.rrd)
+	[ "$UNKNOWN" = 0 ]
+	report -s $? "no unknown seconds in the 10 seconds of the new PDP ($S, got '$UNKNOWN')"
+
+	$RRDTOOL update ${PREFIX}${S}-fine.rrd 1000000510:5 1000000570:5
+	report "update with a smaller step ($S)"
+
+	GOT=$(echo $(values ${PREFIX}${S}-fine.rrd 60 1000000560))
+	[ "$GOT" = "5.0000000000e+00 5.0000000000e+00" ]
+	report -s $? "constant input stays constant with a smaller step ($S, got '$GOT')"
+done
+
+# the new PDP started 290 seconds ago, the source knows the last 50 of them
+$RRDTOOL create ${PREFIX}c.rrd --start 1000000200 --step 60 \
+	DS:a:GAUGE:600:U:U RRA:AVERAGE:0.5:1:10
+report create source with a smaller step
+$RRDTOOL update ${PREFIX}c.rrd 1000000450:5 1000000490:5
+report update source with a smaller step
+$RRDTOOL create ${PREFIX}c-coarse.rrd --source ${PREFIX}c.rrd --step 300 \
+	DS:a:GAUGE:600:U:U RRA:AVERAGE:0.5:1:10
+report create with a larger step
+UNKNOWN=$(unknown_sec ${PREFIX}c-coarse.rrd)
+[ "$UNKNOWN" = 240 ]
+report -s $? "seconds before the source PDP are unknown (got '$UNKNOWN')"
+$RRDTOOL update ${PREFIX}c-coarse.rrd 1000000510:5 1000000830:5
+report update with a larger step
+GOT=$(echo $(values ${PREFIX}c-coarse.rrd 300 1000000790))
+[ "$GOT" = "5.0000000000e+00" ]
+report -s $? "constant input stays constant with a larger step (got '$GOT')"
+
+rm -f ${PREFIX}*.rrd

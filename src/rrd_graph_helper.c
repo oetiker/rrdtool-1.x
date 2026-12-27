@@ -342,6 +342,7 @@ int parseArguments(
                 } else {
                     if (poscnt > 9) {
                         rrd_set_error("too many positional arguments");
+                        free(keyvalue);
                         freeParsedArguments(pa);
                         return -1;
                     }
@@ -364,6 +365,7 @@ int parseArguments(
 
             /* add to fields */
             if (addToArguments(pa, keyvalue, key, value, cnt)) {
+                free(keyvalue);
                 freeParsedArguments(pa);
                 return -1;
             }
@@ -1294,7 +1296,7 @@ static int parse_def(
                                   | PARSE_DAEMON | PARSE_RETRY);
         /* on error, we restore the original error and return */
         if (!gdp) {
-            rrd_set_error(original_error);
+            rrd_set_error("%s", original_error);
             return 1;
         }
     }
@@ -2000,6 +2002,7 @@ void rrd_graph_script(
             } else {
                 rrd_set_error("'%s' is not a valid function name in %s", cmd,
                               pa.arg_orig);
+                freeParsedArguments(&pa);
                 return;
             }
         }
