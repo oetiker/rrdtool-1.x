@@ -1,0 +1,70 @@
+#!/bin/bash
+
+# With -B, rrdcached must refuse to DUMP a file outside its base directory,
+# as FETCH, INFO and TUNE do.  Without -B such a dump stays possible.
+#
+# The test sends DUMP itself: rrdtool dump --daemon sends FLUSH first, which
+# the daemon refuses for such a file, so DUMP is never reached.
+
+. $(dirname $0)/functions
+
+if [ -n "$MSYSTEM" ]; then
+	echo "no rrdcached tests on Windows"
+	exit 77
+fi
+
+# this test runs its own daemons: stop the one of the rrdcached-tcp/-unix
+# test style and bypass its rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+RRDCACHED="${RRDCACHED:-$TOP_BUILDDIR/src/rrdcached}"
+
+# check everything, not just up to the first failure
+CONTINUE=yes
+
+W=$BUILDDIR/$(basename $0)_dir
+rm -rf "$W"
+mkdir -p "$W/base" || fail 1 "mkdir $W"
+W=$(readlink -f -- "$W")
+make_sock_dir
+LIMITED="$RRDTEST_SOCKDIR/limited.sock"
+OPEN="$RRDTEST_SOCKDIR/open.sock"
+trap 'RC=$?; stop_own_cached "$W/limited.pid" "$W/open.pid"; remove_sock_dir; rm -rf "$W"; exit_checking_valgrind $RC' EXIT
+
+for f in base/in outside; do
+	$RRDTOOL create "$W/$f.rrd" --start 1300000000 --step 60 \
+		DS:secret:GAUGE:120:0:U RRA:LAST:0.5:1:3 || fail $? "create $f"
+done
+$RRDCACHED -p "$W/limited.pid" -l "unix:$LIMITED" -b "$W/base" -B || fail $? "start with -B"
+$RRDCACHED -p "$W/open.pid" -l "unix:$OPEN" -b "$W/base" || fail $? "start without -B"
+sleep 1
+
+# dump SOCKET FILE: the reply of the daemon to DUMP.  It closes the connection
+# after a dump, but not after an error, so say QUIT as well.
+dump() {
+	perl -MIO::Socket::UNIX -e '
+		my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "connect: $!";
+		alarm 20;
+		print $s "DUMP $ARGV[1]\nQUIT\n";
+		$s->flush;
+		print while <$s>;' "$1" "$2" > "$W/out" 2>&1
+}
+
+dump "$LIMITED" "$W/base/in.rrd"
+grep -q "secret" "$W/out"
+report "with -B, a file in the base directory is dumped"
+
+for f in "$W/outside.rrd" "$W/base/../outside.rrd" ../outside.rrd; do
+	dump "$LIMITED" "$f"
+	grep -q "^-1 .*: Permission denied" "$W/out" && ! grep -q "secret" "$W/out"
+	report -s $? "with -B, $f is refused"
+done
+
+dump "$OPEN" "$W/outside.rrd"
+grep -q "secret" "$W/out"
+report "without -B, a file outside the base directory is dumped"
+
+exit $(( FAILURES > 0 ))
