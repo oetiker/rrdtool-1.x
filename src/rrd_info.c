@@ -118,6 +118,14 @@ rrd_info_t *rrd_info(
         return NULL;
     }
 
+    /* a daemon was named but cannot be reached: no local data */
+    if (rrdc_connect (opt_daemon) != 0) {
+        if (opt_daemon != NULL) {
+            free (opt_daemon);
+        }
+        return NULL;
+    }
+
     if (flushfirst) {
         status = rrdc_flush_if_daemon(opt_daemon, options.argv[options.optind]);
         if (status) {
@@ -128,7 +136,6 @@ rrd_info_t *rrd_info(
         }
     }
 
-    rrdc_connect (opt_daemon);
     if (rrdc_is_connected (opt_daemon))
         info = rrdc_info(options.argv[options.optind]);
     else

@@ -195,8 +195,10 @@ int rrd_fetch(
 
     cf = options.argv[options.optind + 1];
 
-    rrdc_connect (opt_daemon);
-    if (rrdc_is_connected (opt_daemon))
+    if (rrdc_connect (opt_daemon) != 0)
+	    /* a daemon was named but cannot be reached: no local data */
+	    status = -1;
+    else if (rrdc_is_connected (opt_daemon))
 	    /* rrdc_fetch_r2 passes the -r resolution on, as the local path does */
 	    status = rrdc_fetch_r2 (options.argv[options.optind],
 			    cf, start, end, step, 0, NULL, ds_cnt, ds_namv, data);

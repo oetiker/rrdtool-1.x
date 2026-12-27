@@ -634,7 +634,11 @@ int rrd_dump(
         return (-1);
     }
 
-    rc = rrdc_flush_if_daemon(opt_daemon, options.argv[options.optind]);
+    /* a daemon was named but cannot be reached: do not dump a local file */
+    if (rrdc_connect(opt_daemon) != 0)
+        rc = -1;
+    else
+        rc = rrdc_flush_if_daemon(opt_daemon, options.argv[options.optind]);
     if (opt_daemon != NULL) {
     	free(opt_daemon);
     }

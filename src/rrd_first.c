@@ -66,7 +66,13 @@ time_t rrd_first(
         return -1;
     }
 
-    rrdc_connect (opt_daemon);
+    /* a daemon was named but cannot be reached: no local data */
+    if (rrdc_connect (opt_daemon) != 0) {
+      if (opt_daemon != NULL) {
+        free (opt_daemon);
+      }
+      return -1;
+    }
     if (rrdc_is_connected (opt_daemon)) {
       if (opt_daemon != NULL) {
         free (opt_daemon);

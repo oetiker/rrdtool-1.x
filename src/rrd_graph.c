@@ -1196,13 +1196,17 @@ int data_fetch(
              * case. If "daemon" holds the same value as in the previous
              * iteration, no actual new connection is established - the
              * existing connection is re-used. */
-            rrdc_connect(rrd_daemon);
+            status = rrdc_connect(rrd_daemon);
 
             /* If connecting was successful, use the daemon to query the data.
-             * If there is no connection, for example because no daemon address
-             * was specified, (try to) use the local file directly. */
-            if (rrdc_is_connected(rrd_daemon)) {
-                status = data_fetch_daemon(im, i, key, &ft_step);
+             * If a daemon was named but cannot be reached, its data is
+             * missing; the local file is not a substitute. Only without a
+             * daemon address use the local file directly. */
+            if (status != 0 || rrdc_is_connected(rrd_daemon)) {
+                if (status == 0)
+                    status = data_fetch_daemon(im, i, key, &ft_step);
+                else
+                    status = -1;
                 if (status != 0) {
                     if (im->extra_flags & ALLOW_MISSING_DS) {
                         rrd_clear_error();

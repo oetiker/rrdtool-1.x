@@ -22,6 +22,7 @@ script_tests += cached-dump-access
 script_tests += cached-dump-header
 script_tests += cached-dump-no-reply
 script_tests += remote-open-error
+script_tests += unreachable-daemon
 script_tests += list-symlink-loop
 script_tests += restore-number-words
 script_tests += tune-delrra-data

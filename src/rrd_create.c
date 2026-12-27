@@ -220,7 +220,11 @@ int rrd_create(
         }
         sources_array[n] = NULL;
     }
-    rrdc_connect(opt_daemon);
+    /* a daemon was named but cannot be reached: do not create a local file */
+    if (rrdc_connect(opt_daemon) != 0) {
+        rc = -1;
+        goto done;
+    }
     if (rrdc_is_connected(opt_daemon)) {
         rc = rrdc_create_r2(options.argv[options.optind],
                             pdp_step, last_up, opt_no_overwrite,

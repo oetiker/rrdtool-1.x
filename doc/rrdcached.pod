@@ -387,6 +387,11 @@ the disk itself. All other commands can send a B<FLUSH> command (see below) to
 the daemon before accessing the files, so they work with up-to-date data even
 if the cache timeout is large.
 
+If the daemon named with B<--daemon> or B<RRDCACHED_ADDRESS> cannot be reached,
+the command reports the error and does not use local files instead. B<graph>
+and B<graphv> with B<--use-nan-for-all-missing-data> draw the graph without the
+data of that daemon.
+
 =head1 ERROR REPORTING
 
 The daemon reports errors in one of two ways: During startup, error messages
