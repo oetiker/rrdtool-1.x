@@ -16,6 +16,7 @@
 #include "unused.h"
 #include "rrd_strtod.h"
 #include "rrd_create.h"
+#include "rrd_hw.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -205,7 +206,11 @@ static xmlChar* get_xml_text (
     xmlTextReaderPtr reader
     )
 {
-    while(xmlTextReaderRead(reader)){
+    int rc;
+
+    /* xmlTextReaderRead returns -1 on a parse error, and keeps returning
+     * it; only 1 means there is another node */
+    while((rc = xmlTextReaderRead(reader)) == 1){
         xmlChar  *ret;    
         xmlChar  *text;
         xmlChar  *begin_ptr;
@@ -253,7 +258,11 @@ static xmlChar* get_xml_text (
         xmlFree(text);
         return ret;
     }
-    rrd_set_error("file ended while looking for text");
+    if (rc < 0)
+        rrd_set_error("line %d: XML parse error while looking for text",
+                      xmlTextReaderGetParserLineNumber(reader));
+    else
+        rrd_set_error("file ended while looking for text");
     return NULL;
 }  /* get_xml_text */ 
 
@@ -333,42 +342,74 @@ static int get_xml_ulong(
     return -1;
 } /* get_xml_ulong */
 
+/* Read the spellings of NaN and infinity that printf has used on the
+   systems a dump may come from: "nan", "nan(chars)", "inf" and "infinity"
+   (C99), "NaNQ" and "NaNS" (AIX), "1.#QNAN", "1.#SNAN", "1.#IND" and
+   "1.#INF" with digits or an exponent behind them (old Windows), all in any
+   case and with an optional sign.  Returns 1 when text is one of them. */
+static int parse_xml_special(
+    const char *text,
+    double *value)
+{
+    const char *p = text;
+    int       negative = (*p == '-');
+
+    if (*p == '-' || *p == '+')
+        p++;
+    if (strncmp(p, "1.#", 3) == 0) {
+        p += 3;
+        if (strncasecmp(p, "QNAN", 4) == 0 || strncasecmp(p, "SNAN", 4) == 0) {
+            *value = DNAN;
+            p += 4;
+        } else if (strncasecmp(p, "IND", 3) == 0) {
+            *value = DNAN;
+            p += 3;
+        } else if (strncasecmp(p, "INF", 3) == 0) {
+            *value = negative ? -DINF : DINF;
+            p += 3;
+        } else {
+            return 0;
+        }
+        return p[strspn(p, "0123456789eE+-")] == '\0';
+    }
+    if (strcasecmp(p, "inf") == 0 || strcasecmp(p, "infinity") == 0) {
+        *value = negative ? -DINF : DINF;
+        return 1;
+    }
+    if (strncasecmp(p, "nan", 3) != 0)
+        return 0;
+    p += 3;
+    if (*p == '(') {
+        p += strcspn(p, ")");
+        if (*p == '\0')
+            return 0;
+        p++;
+    } else if (*p == 'Q' || *p == 'q' || *p == 'S' || *p == 's') {
+        p++;
+    }
+    *value = DNAN;
+    return *p == '\0';
+}
+
 static int get_xml_double(
     xmlTextReaderPtr reader,
     double *value)
 {
-    
-    xmlChar *text;
-    double temp;    
-    if ((text = get_xml_text(reader))!= NULL){
-        if (xmlStrcasestr(text,(xmlChar *)"nan")){
-            *value = DNAN;
-            xmlFree(text);
-            return 0;            
-        }
-        else if (xmlStrcasestr(text,(xmlChar *)"-inf")){
-            *value = -DINF;
-            xmlFree(text);
-            return 0;            
-        }
-        else if (xmlStrcasestr(text,(xmlChar *)"+inf")
-                 || xmlStrcasestr(text,(xmlChar *)"inf")){
-            *value = DINF;
-            xmlFree(text);
-            return 0;            
-        }        
-        if ( rrd_strtodbl((char *)text,NULL, &temp, NULL) != 2 ){
-            rrd_set_error("ling %d: get_xml_double from '%s' %s",
-                          xmlTextReaderGetParserLineNumber(reader),
-                          text,rrd_strerror(errno));
-            xmlFree(text);
-            return -1;
-        }
-        xmlFree(text);        
-        *value = temp;
-        return 0;
+    xmlChar  *text;
+    double    temp;
+
+    if ((text = get_xml_text(reader)) == NULL)
+        return -1;
+    if (!parse_xml_special((char *) text, &temp)
+        && rrd_strtodbl((char *) text, NULL, &temp, NULL) != 2) {
+        rrd_set_error("line %d: '%s' is not a number",
+                      xmlTextReaderGetParserLineNumber(reader), text);
+        xmlFree(text);
+        return -1;
     }
-    return -1;
+    xmlFree(text);
+    *value = temp;
+    return 0;
 } /* get_xml_double */
 
 
@@ -1052,12 +1093,21 @@ static int parse_tag_ds_cdef(
         /* We're always working on the last DS that has been added to the structure
          * when we get here */
         parseCDEF_DS((char *)cdef, rrd->ds_def + rrd->stat_head->ds_cnt - 1,
-		     rrd, lookup_DS);
-        xmlFree(cdef);
-        if (rrd_test_error())
+                     1, rrd, lookup_DS);
+        if (rrd_test_error()) {
+            char     *reason = strdup(rrd_get_error());
+
+            rrd_set_error("cannot restore COMPUTE data source '%s' with "
+                          "expression '%s': %s",
+                          rrd->ds_def[rrd->stat_head->ds_cnt - 1].ds_nam,
+                          (char *) cdef,
+                          reason != NULL ? reason : "out of memory");
+            free(reason);
+            xmlFree(cdef);
             return -1;
-        else            
-            return 0;        
+        }
+        xmlFree(cdef);
+        return 0;
     }
     return -1;
 }                       /* int parse_tag_ds_cdef */
@@ -1412,6 +1462,16 @@ static rrd_t *parse_file(
         rrd_set_error("RRD requires at least one data source and RRA");
         status = -1;
     }
+    /* rrd_open refuses a file whose last update is before 1970, so do
+     * not write one. */
+    if (status == 0 && !rrd_test_error() && rrd->live_head->last_up < 0) {
+        rrd_set_error("lastupdate %lld is negative",
+                      (long long) rrd->live_head->last_up);
+        status = -1;
+    }
+    if (status == 0 && !rrd_test_error() &&
+        rrd_check_hw_dependencies(rrd) != 0)
+        status = -1;
     if (status != 0 || rrd_test_error()) {
         local_rrd_free(rrd);
         rrd = NULL;
@@ -1425,6 +1485,9 @@ int write_file(
     rrd_t *rrd)
 {
     FILE     *fh;
+
+    if (rrd_check_new_header(file_name, rrd) != 0)
+        return (-1);
 
 #ifdef HAVE_LIBRADOS
     if (strncmp("ceph//", file_name, 6) == 0) {
