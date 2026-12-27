@@ -1925,9 +1925,27 @@ static int handle_request_update(
     return rc;
 }                       /* }}} int handle_request_update */
 
+/* where a dump goes, and whether any of it has been sent */
+typedef struct {
+    listen_socket_t *sock;
+    int       started;
+} dump_output_t;
+
+static size_t dump_output(
+    const void *data,
+    size_t len,
+    void *user)
+{                       /* {{{ */
+    dump_output_t *out = user;
+
+    out->started = 1;
+    return send_unbuffered(data, len, out->sock);
+}                       /* }}} size_t dump_output */
+
 static int handle_request_dump(
     HANDLER_PROTO)
 {                       /* {{{ */
+    dump_output_t out = { sock, 0 };
     char *filename;
     char *filepath;
     char *header;
@@ -1989,10 +2007,15 @@ static int handle_request_dump(
             return send_response(sock, RESP_ERR, "%s: failed to flush\n", filename);
     }
 
-    rc = rrd_dump_cb_r(filepath, opt_header, send_unbuffered, (void*)sock);
+    rc = rrd_dump_cb_r(filepath, opt_header, dump_output, &out);
     if (rc != 0) {
         RRDD_LOG(LOG_WARNING, "rrddump request for %s: failed to relay dump: %s", filepath, rrd_get_error());
         free(filepath);
+        /* An error line in the middle of the XML would not be seen as one,
+         * and the client reads until the connection ends. Close it: the
+         * missing </rrd> tells the client that the dump is incomplete. */
+        if (out.started)
+            return -1;
         return send_response(sock, RESP_ERR, "%s: failed to relay dump: %s\n", filename, rrd_get_error());
     }
 
