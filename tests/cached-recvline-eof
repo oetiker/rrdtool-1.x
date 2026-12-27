@@ -1,0 +1,78 @@
+#!/bin/bash
+
+# The client must give up when rrdcached closes the connection in the
+# middle of a reply line. recvline() kept calling recv() on the closed
+# socket and never returned, so the command hung. A fake daemon that
+# answers half a line and closes the connection checks this.
+
+. $(dirname $0)/functions
+
+if [ -n "$MSYSTEM" ]; then
+	echo "no unix sockets on Windows"
+	exit 77
+fi
+command -v python3 >/dev/null 2>&1 || exit 77
+# this test brings its own (fake) daemon: nothing to add under the
+# rrdcached-unix/-tcp test styles
+[ -n "$RRDCACHED_ADDRESS" ] && exit 77
+
+make_sock_dir
+SOCK=$RRDTEST_SOCKDIR/eof.sock
+ERR=$BUILDDIR/`basename $0`.err
+FAKE_PID=
+
+cleanup() {
+	local RC=$?
+	[ -n "$FAKE_PID" ] && kill $FAKE_PID 2>/dev/null
+	rm -f "$ERR"
+	remove_sock_dir
+	exit_checking_valgrind $RC
+}
+trap cleanup EXIT
+
+# answer every request with half a status line, then close. The socket
+# gets its name only once it listens, so a client cannot be refused.
+python3 - "$SOCK" <<'PYEOF' &
+import os, socket, sys
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sys.argv[1] + '.tmp')
+srv.listen(5)
+os.rename(sys.argv[1] + '.tmp', sys.argv[1])
+while True:
+    conn, _ = srv.accept()
+    conn.recv(4096)
+    conn.sendall(b'0 PO')
+    conn.close()
+PYEOF
+FAKE_PID=$!
+for i in $(seq 1 50); do
+	[ -S "$SOCK" ] && break
+	sleep 0.1
+done
+[ -S "$SOCK" ] || fail 1 "fake daemon did not start"
+
+# in the background, so that a hang can be detected (and through $RRDTOOL
+# itself, so that the valgrind test style still applies)
+$RRDTOOL last --daemon "unix:$SOCK" eof.rrd >/dev/null 2>"$ERR" &
+PID=$!
+if ! wait_for_exit $PID 30; then
+	# the client may run under valgrind and libtool, below the subshell
+	pkill -f "last --daemon unix:$SOCK" 2>/dev/null
+	kill $PID 2>/dev/null
+	wait $PID 2>/dev/null
+	# wait_for_exit marked the missing valgrind report; the hang itself
+	# is the failure
+	rm -f "$VALGRIND_ERR_FILE"
+	fail 1 "rrdtool last hangs when the daemon closes mid-line"
+else
+	wait $PID
+	RC=$?
+	if [ $RC = 0 ]; then
+		fail 1 "rrdtool last succeeded on half a reply"
+	elif ! grep -q "while talking to rrdcached" "$ERR"; then
+		fail 1 "rrdtool last failed for another reason: $(cat "$ERR")"
+	else
+		ok "rrdtool last fails when the daemon closes mid-line"
+	fi
+fi
