@@ -35,7 +35,9 @@ static int run_case(time_t end, unsigned long step, const char *error)
 
 int main(void)
 {
-    if (run_case(900000010, 0, "fetch step is zero") ||
+    /* step 0 over less than 100 seconds must not divide by zero */
+    if (run_case(900000010, 0, NULL) ||
+        run_case(900000000, 0, NULL) ||
         run_case(899999999, 1, "fetch end precedes start") ||
         run_case(900000010, 1, NULL))
         return 1;
