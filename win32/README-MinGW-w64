@@ -30,20 +30,12 @@ Compiled binaries: rrdtool.exe rrdupdate.exe rrdcgi.exe librrd-8.dll
 
 
 2) MSYS2 (https://sourceforge.net/projects/msys2/)
- - i686 (32-bit)
-   Install the required dependencies:
-
-   pacman -Sy --needed base-devel groff mingw-w64-i686-gcc mingw-w64-i686-cairo mingw-w64-i686-expat mingw-w64-i686-freetype mingw-w64-i686-gettext mingw-w64-i686-glib2 mingw-w64-i686-libpng mingw-w64-i686-libxml2 mingw-w64-i686-pango mingw-w64-i686-zlib mingw-w64-i686-pkgconf
-
-   Run the following commands from the rrdtool-1.x directory:
-   ./bootstrap
-   ./configure --host=i686-w64-mingw32 --disable-static --disable-mmap --disable-tcl --disable-perl --disable-ruby --disable-python --disable-lua --disable-rrdcached --without-libintl-prefix --without-libiconv-prefix
-   make CFLAGS='-D__USE_MINGW_ANSI_STDIO=1'
+   MSYS2 no longer has pango for 32-bit programs. Use Fedora or MXE for those.
 
 - x86_64 (64-bit)
-   Install the required dependencies:
+   Open the "MSYS2 UCRT64" shell and install the required dependencies:
 
-   pacman -Sy --needed base-devel groff mingw-w64-x86_64-gcc mingw-w64-x86_64-cairo mingw-w64-x86_64-expat mingw-w64-x86_64-freetype mingw-w64-x86_64-gettext mingw-w64-x86_64-glib2 mingw-w64-x86_64-libpng mingw-w64-x86_64-libxml2 mingw-w64-x86_64-pango mingw-w64-x86_64-zlib mingw-w64-x86_64-pkgconf
+   pacman -Sy --needed base-devel groff mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cairo mingw-w64-ucrt-x86_64-expat mingw-w64-ucrt-x86_64-freetype mingw-w64-ucrt-x86_64-gettext mingw-w64-ucrt-x86_64-glib2 mingw-w64-ucrt-x86_64-libpng mingw-w64-ucrt-x86_64-libxml2 mingw-w64-ucrt-x86_64-pango mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-pkgconf
 
    Run the following commands from the rrdtool-1.x directory:
    ./bootstrap
