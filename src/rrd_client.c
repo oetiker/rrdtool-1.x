@@ -3103,6 +3103,10 @@ int rrd_client_dump(
     ssize_t received, written;
     ssize_t response_len = 0;
     int     is_xml = 0;
+    /* a complete dump ends with this; tail holds the last bytes received */
+    static const char end_tag[] = "</rrd>\n";
+    char    tail[sizeof(end_tag) - 1];
+    size_t  tail_len = 0;
     while (1) {
         received = recv(client->sd, buffer, sizeof(buffer), 0);
         if (received == -1L) {
@@ -3151,6 +3155,19 @@ int rrd_client_dump(
             }
         }
 
+        if ((size_t) received >= sizeof(tail)) {
+            memcpy(tail, buffer + received - sizeof(tail), sizeof(tail));
+            tail_len = sizeof(tail);
+        } else {
+            size_t keep = sizeof(tail) - (size_t) received;
+
+            if (keep > tail_len)
+                keep = tail_len;
+            memmove(tail, tail + tail_len - keep, keep);
+            memcpy(tail + keep, buffer, received);
+            tail_len = keep + received;
+        }
+
         written = output_cb(buffer, received, cb_userdata);
         if (written != received) {
             rrd_set_error("rrdc_dump: unexpected number of bytes (%ld) "
@@ -3170,6 +3187,12 @@ int rrd_client_dump(
             rrd_set_error("rrdc_dump: rrdcached closed the connection "
                           "without a reply");
         }
+        return -1;
+    }
+
+    if (tail_len != sizeof(tail) || memcmp(tail, end_tag, sizeof(tail)) != 0) {
+        rrd_set_error("rrdc_dump: the connection to rrdcached ended before "
+                      "the dump was complete");
         return -1;
     }
 

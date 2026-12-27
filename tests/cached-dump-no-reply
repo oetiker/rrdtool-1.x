@@ -37,10 +37,12 @@ cleanup() {
 trap cleanup EXIT
 
 # the file name asks for the reply: "partial" gets a status line without
-# its end, any other name gets nothing
+# its end, "half" the start of a dump, "whole" a dump with its end in two
+# pieces, any other name gets nothing
 python3 - "$SOCK" <<'PYEOF' &
 import socket
 import sys
+import time
 
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 srv.bind(sys.argv[1])
@@ -52,6 +54,12 @@ while True:
             if line.lower().startswith(b"dump"):
                 if b"partial" in line:
                     conn.sendall(b"-1 half a line")
+                elif b"half" in line:
+                    conn.sendall(b"<!-- dump -->\n<rrd>\n")
+                elif b"whole" in line:
+                    conn.sendall(b"<!-- dump -->\n<rrd>\n</r")
+                    time.sleep(0.3)
+                    conn.sendall(b"rd>\n")
                 break
             conn.sendall(b"0 ok\n")
 PYEOF
@@ -73,3 +81,14 @@ check_refused() {
 
 check_refused nothing "closed the connection without a reply"
 check_refused partial "failed to dump: -1 half a line"
+
+$RRDTOOL dump -d "unix:$SOCK" /half.rrd >"$W/out" 2>"$W/err"
+[ $? != 0 ]
+report "dump fails when the connection ends in the middle of the dump"
+grep -q "ended before the dump was complete" "$W/err"
+report -s $? "the error is reported ($(cat "$W/err"))"
+
+$RRDTOOL dump -d "unix:$SOCK" /whole.rrd >"$W/out"
+report "a complete dump that arrives in pieces is accepted"
+[ "$(tail -n 1 "$W/out")" = "</rrd>" ]
+report "the dump is written to the end"
