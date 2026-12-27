@@ -572,7 +572,7 @@ char     *rrd_client_numeric_update_value(
         t = mktime(&tv.tm) + tv.offset;
         result = sprintf_alloc("%lld:%s", (long long) t, at + 1);
     } else if (strncmp(value, "N:", 2) == 0) {
-        result = sprintf_alloc("%lu:%s", (unsigned long) time(NULL),
+        result = sprintf_alloc("%lld:%s", (long long) time(NULL),
                                value + 2);
     } else if (value[0] == '-'
                && rrd_strtodbl(value, &end, &offset, NULL) == 1

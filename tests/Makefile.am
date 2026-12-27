@@ -16,6 +16,7 @@ TESTS = $(script_tests) compat-cloexec rrd-open-security tune-legacy-version tun
 
 script_tests += security-rrdcached-response-bounds
 script_tests += cached-recvline-eof
+script_tests += cached-fetch-time
 script_tests += json-output cached-json-output
 script_tests += verify
 script_tests += cached-dump-access
