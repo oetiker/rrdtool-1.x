@@ -5,6 +5,8 @@
  *****************************************************************************/
 
 /* functions implemented in rrd_hw.c */
+int       rrd_check_hw_dependencies(
+    const rrd_t *rrd);
 int       update_aberrant_CF(
     rrd_t *rrd,
     rrd_value_t pdp_val,
@@ -17,7 +19,7 @@ int       update_aberrant_CF(
 rra_def_t *create_hw_contingent_rras(
     rra_def_t *rrd,
     long unsigned int *rra_cnt,
-    unsigned short period,
+    unsigned long period,
     unsigned long hashed_name);
 int       lookup_seasonal(
     rrd_t *rrd,

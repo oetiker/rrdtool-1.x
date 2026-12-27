@@ -6,6 +6,7 @@ rrdlastupdate - Return the most recent update to an RRD
 
 B<rrdtool> B<lastupdate> I<filename>
 S<[B<--daemon>|B<-d> I<address>]>
+S<[B<--json>]>
 
 =head1 DESCRIPTION
 
@@ -29,7 +30,24 @@ For a list of accepted formats, see the B<-l> option in the L<rrdcached> manual.
 
  rrdtool lastupdate --daemon unix:/var/run/rrdcached.sock /var/lib/rrd/foo.rrd
 
+=item B<--json>
+
+Print the result as one line of JSON. See L</JSON OUTPUT>.
+
 =back
+
+=head1 JSON OUTPUT
+
+With B<--json> the output is one JSON object on a single line:
+
+ {"last_update":1700000000,"ds":{"in":"12345","out":null}}
+
+C<ds> has one member per data source. The value is a string with the text that
+was given to B<update>, because a counter can have more digits than a JSON
+number keeps, or C<null> if it was unknown.
+
+Later versions of RRDtool may add fields, but do not rename or remove the
+ones described here, so a program should ignore fields it does not know.
 
 =head1 ENVIRONMENT VARIABLES
 
