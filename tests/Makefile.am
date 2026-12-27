@@ -16,15 +16,19 @@ TESTS = $(script_tests) compat-cloexec rrd-open-security tune-legacy-version tun
 
 script_tests += security-rrdcached-response-bounds
 script_tests += cached-recvline-eof
+script_tests += cached-fetch-time
 script_tests += json-output cached-json-output
 script_tests += verify
 script_tests += cached-dump-access
 script_tests += cached-dump-header
 script_tests += cached-dump-no-reply
 script_tests += remote-open-error
+script_tests += cached-client-reconnect
 script_tests += unreachable-daemon
 script_tests += list-symlink-loop
+script_tests += list-special-files
 script_tests += restore-number-words
+script_tests += restore-smoothing-window-v3
 script_tests += graph-missing-short
 script_tests += tune-delrra-data
 script_tests += tune-all-or-nothing
@@ -47,6 +51,7 @@ EXTRA_DIST = Makefile.am \
 	pdp-calc1 pdp-calc1-1-avg-60.output pdp-calc1-1-avg-300.output pdp-calc1-1-max-300.output
 
 script_tests += update-open-pdp-error
+script_tests += list-recursion-errors
 
 # NB: AM_TESTS_ENVIRONMENT not available until automake 1.12
 AM_TESTS_ENVIRONMENT = \
@@ -78,7 +83,8 @@ check_PROGRAMS = \
 	tune-legacy-version \
 	tune-daemon-error \
 	tune-legacy-aberrant \
-	client-header-standalone
+	client-header-standalone \
+	list-oom
 
 script_tests += security-error-format
 CLEANFILES += security-error-format-cached.log
@@ -115,6 +121,10 @@ tune_legacy_version_SOURCES = \
 
 tune_legacy_version_LDADD = \
 	${top_builddir}/src/librrd.la
+
+# helper for list-recursion-errors
+list_oom_SOURCES = test_list_oom.c
+list_oom_LDADD = ${top_builddir}/src/librrd.la
 
 tune_daemon_error_SOURCES = \
 	test_tune_daemon_error.c
@@ -200,6 +210,13 @@ check_PROGRAMS += rrd-fetch-r2
 endif
 rrd_fetch_r2_SOURCES = test_fetch_r2.c
 rrd_fetch_r2_LDADD = ${top_builddir}/src/librrd.la -lm
+
+# defines its own getaddrinfo() to give one name several addresses
+if BUILD_RRDCACHED
+check_PROGRAMS += rrd-client-reconnect
+endif
+rrd_client_reconnect_SOURCES = test_rrd_client_reconnect.c
+rrd_client_reconnect_LDADD = ${top_builddir}/src/librrd.la
 
 if BUILD_RRDCACHED
 if HAVE_STATIC_LIBRRD
@@ -288,6 +305,7 @@ graph_security_LDADD = ${top_builddir}/src/librrd.la
 script_tests += security-tune-failures-window security-dump-failures-window
 CLEANFILES += first-last-error.out
 CLEANFILES += graph-incomplete-file.err cached/graph-incomplete-file.err
+CLEANFILES += cached/first-last-error.out
 
 # The rrdcached test styles read expected output from cached/ of the build
 # directory; in the source tree cached/ holds links to the files here.  A

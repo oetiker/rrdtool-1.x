@@ -23,6 +23,7 @@
 /numeric-limits
 /hw-failures
 /tune-legacy-aberrant
+/rrd-client-reconnect
 /client-header-standalone
 /rrd-client-api
 /client-response-parsing
@@ -41,4 +42,5 @@
 /cached/*.dump.tmp
 /cached/modify6-test*.dump
 /cached/graph-cairo-error.*
+/list-oom
 /cached/graph-incomplete-file.err
