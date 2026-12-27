@@ -1,0 +1,286 @@
+#!/bin/bash
+
+# info, fetch and lastupdate print one JSON document with --json.  It must
+# hold everything the plain output holds, and be valid whatever the file
+# name, the values or the locale are.
+
+. $(dirname $0)/functions
+
+if ! python3 -c 'import json' 2>/dev/null; then
+	echo >&2 "SKIP: needs python3"
+	exit 77
+fi
+
+# this test reads local files: stop the daemon of the rrdcached-tcp/-unix
+# test style and bypass its rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+
+# check everything, not just up to the first failure
+CONTINUE=yes
+
+# relative file names only: a drive letter would confuse native Windows
+# programs started from msys2
+cd "$BUILDDIR" || exit 1
+W=json-output_dir
+rm -rf $W
+mkdir $W && cd $W || exit 1
+trap 'RC=$?; cd ..; rm -rf json-output_dir; exit_checking_valgrind $RC' EXIT
+
+# rejected COMMAND...: it fails with an error and prints nothing on stdout
+rejected() {
+	"$@" > rejected.out 2> rejected.err
+	[ $? != 0 ] && [ ! -s rejected.out ] && grep -q '^ERROR: ' rejected.err
+}
+
+# is FILE EXPRESSION: the Python expression holds for the JSON document j;
+# t is its text
+is() {
+	python3 - "$1" "$2" << 'HERE'
+import json, sys
+def refuse(name):
+    raise ValueError(name + " is not JSON")
+with open(sys.argv[1], encoding="utf-8", newline="") as f:
+    t = f.read()
+j = json.loads(t, parse_constant=refuse)
+if t.count("\n") != 1 or not t.endswith("\n"):
+    sys.exit("not a single line: %a" % t)
+if not eval("(" + sys.argv[2] + ")"):
+    sys.exit("%a does not hold for %a" % (sys.argv[2], t))
+HERE
+}
+
+# same_info PLAIN JSON: both outputs of info have the same fields and values
+same_info() {
+	python3 - "$1" "$2" << 'HERE'
+import json, math, re, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    plain = [line.rstrip("\r\n").split(" = ", 1) for line in f]
+with open(sys.argv[2], encoding="utf-8") as f:
+    j = json.load(f)
+ds = {d["name"]: d for d in j["ds"]}
+order = []
+for key, value in plain:
+    m = re.match(r"(ds|rra)\[(.*?)\]\.(?:cdp_prep\[(\d+)\]\.)?(\w+)$", key)
+    if not m:
+        node, field = j, key
+    else:
+        field = m.group(4)
+        node = ds[m.group(2)] if m.group(1) == "ds" else j["rra"][int(m.group(2))]
+        if m.group(1) == "ds" and m.group(2) not in order:
+            order.append(m.group(2))
+        if m.group(3):
+            node = node["cdp_prep"][int(m.group(3))]
+    if field not in node:
+        sys.exit("missing: " + key)
+    got = node.pop(field)
+    if value == "NaN" or (field == "last_ds" and value == '"U"'):
+        good = got is None
+    elif value in ("inf", "-inf"):
+        good = got == value.replace("inf", "Infinity")
+    elif value.startswith('"'):
+        good = got == value[1:-1]
+    else:
+        good = isinstance(got, (int, float)) and \
+            math.isclose(got, float(value), rel_tol=1e-9)
+    if not good:
+        sys.exit("%s is %r instead of %s" % (key, got, value))
+if [d["name"] for d in j["ds"]] != order:
+    sys.exit("data sources are not in file order")
+# what is left over: the names, the indices and the containers
+for d in j["ds"]:
+    if list(d) != ["name"]:
+        sys.exit("unexpected: %r" % d)
+for i, r in enumerate(j["rra"]):
+    if r.pop("index") != i or any(r.pop("cdp_prep", [])) or r:
+        sys.exit("unexpected in rra %d: %r" % (i, r))
+if sorted(j) != ["ds", "rra"]:
+    sys.exit("unexpected: %r" % sorted(j))
+HERE
+}
+
+# all kinds of data sources and archives; the names are not in alphabetical
+# order, to see that the order of the file is kept
+$RRDTOOL create a.rrd --start 1699999800 --step 300 \
+	DS:in:COUNTER:600:0:U DS:a:GAUGE:600:-inf:inf DS:sum:COMPUTE:in,a,+ \
+	DS:frac:GAUGE:600:0.1:0.3333333333333333 \
+	RRA:AVERAGE:0.5:1:10 RRA:HWPREDICT:20:0.1:0.0035:10 \
+	RRA:MAX:0.5:2:5 RRA:LAST:0.25:1:5
+report "create"
+$RRDTOOL update a.rrd 1700000100:100:1.5:0.2 1700000400:400:inf:0.3 \
+	1700000700:18446744073709551610:U:0.1
+report "update"
+
+### info
+$RRDTOOL info a.rrd > plain.txt || fail $? "plain info"
+$RRDTOOL info --json a.rrd > info.json
+report "info --json"
+python3 -m json.tool info.json > /dev/null
+report "info --json is valid JSON"
+same_info plain.txt info.json
+report "info --json has every field of info"
+is info.json 'list(j)[:4] == ["filename", "rrd_version", "step", "last_update"]
+	and j["filename"] == "a.rrd" and j["step"] == 300
+	and j["last_update"] == 1700000700 and j["header_size"] > 0'
+report "info: header"
+is info.json '[d["name"] for d in j["ds"]] == ["in", "a", "sum", "frac"]
+	and [d["index"] for d in j["ds"]] == [0, 1, 2, 3]'
+report "info: data sources in file order"
+is info.json 'j["ds"][0]["max"] is None and j["ds"][1]["last_ds"] is None
+	and j["ds"][0]["last_ds"] == "18446744073709551610"'
+report "info: unknown is null, a raw counter is a string"
+is info.json 'j["ds"][1]["min"] == "-Infinity" and j["ds"][1]["max"] == "Infinity"'
+report "info: infinity is a string"
+is info.json 'j["ds"][3]["min"] == 0.1 and j["ds"][3]["max"] == 0.3333333333333333
+	and "\"min\":0.1," in t'
+report "info: numbers are exact and as short as possible"
+is info.json 'j["ds"][2]["cdef"] == "in,a,+" and "min" not in j["ds"][2]'
+report "info: COMPUTE data source"
+is info.json '[r["cf"] for r in j["rra"]] == ["AVERAGE", "HWPREDICT",
+	"SEASONAL", "DEVSEASONAL", "DEVPREDICT", "FAILURES", "MAX", "LAST"]
+	and [r["index"] for r in j["rra"]] == list(range(8))'
+report "info: archives"
+is info.json 'all(len(r["cdp_prep"]) == 4 for r in j["rra"] if r["cf"] != "DEVPREDICT")
+	and set(j["rra"][0]["cdp_prep"][0]) == {"value", "unknown_datapoints"}
+	and set(j["rra"][1]["cdp_prep"][3]) == {"intercept", "slope", "NaN_count"}'
+report "info: one cdp_prep object per data source"
+
+### fetch
+$RRDTOOL fetch --json a.rrd AVERAGE -s 1699999800 -e 1700000400 > fetch.json
+report "fetch --json"
+python3 -m json.tool fetch.json > /dev/null
+report "fetch --json is valid JSON"
+is fetch.json 'list(j) == ["start", "end", "step", "ds_names", "data"]
+	and j["ds_names"] == ["in", "a", "sum", "frac"] and j["step"] == 300
+	and j["start"] == 1699999800 and j["end"] == 1700000700'
+report "fetch: header"
+is fetch.json 'j["data"][:2] == [[1700000100, None, 1.5, None, 0.2],
+	[1700000400, 1, "Infinity", "Infinity", 0.3]] and len(j["data"]) == 3
+	and j["data"][2][0] == 1700000700 and j["data"][2][2:] == [None, None, 0.1]'
+report "fetch: rows"
+
+### lastupdate
+$RRDTOOL lastupdate --json a.rrd > last.json
+report "lastupdate --json"
+python3 -m json.tool last.json > /dev/null
+report "lastupdate --json is valid JSON"
+is last.json 'j == {"last_update": 1700000700, "ds": {
+	"in": "18446744073709551610", "a": None, "sum": None, "frac": "0.1"}}
+	and list(j["ds"]) == ["in", "a", "sum", "frac"]'
+report "lastupdate: values"
+
+### where the option is accepted
+$RRDTOOL info a.rrd --json > other.json && cmp info.json other.json \
+	&& $RRDTOOL info --noflush --json a.rrd > other.json && cmp info.json other.json \
+	&& $RRDTOOL info --json -F --json -- a.rrd > other.json && cmp info.json other.json
+report "info: --json before, between and after the arguments"
+$RRDTOOL fetch a.rrd -s 1699999800 --json AVERAGE --end=1700000400 > other.json \
+	&& cmp fetch.json other.json \
+	&& $RRDTOOL fetch a.rrd AVERAGE -as1699999800 -e 1700000400 --json > other.json \
+	&& cmp fetch.json other.json
+report "fetch: --json before, between and after the arguments"
+$RRDTOOL lastupdate a.rrd --json > other.json && cmp last.json other.json
+report "lastupdate: --json after the file"
+
+# after "--" it is a file name
+cp a.rrd ./--json
+$RRDTOOL info -- --json > other.txt && grep -q '^filename = "--json"' other.txt
+report "info -- --json is the plain output for a file named --json"
+$RRDTOOL info --json -- --json > other.json && is other.json 'j["filename"] == "--json"'
+report "info --json -- --json is the JSON output for a file named --json"
+
+# as the value of an option it is that value
+rejected $RRDTOOL fetch a.rrd AVERAGE --start --json && grep -q 'start time' rejected.err
+report -s $? "fetch --start --json is a bad start time ($(cat rejected.err))"
+rejected $RRDTOOL fetch a.rrd AVERAGE -ar --json && grep -q 'resolution' rejected.err
+report -s $? "fetch -ar --json is a bad resolution ($(cat rejected.err))"
+for c in info lastupdate; do
+	for d in --daemon -d; do
+		$RRDTOOL $c $d --json a.rrd > other.txt 2> other.err
+		[ $? != 0 ] && grep -q '^ERROR: ' other.err \
+			&& ! grep -q 'invalid option' other.err && ! grep -q '{' other.txt
+		report -s $? "$c $d --json is a daemon address ($(cat other.err))"
+	done
+done
+rejected $RRDTOOL info --json=yes a.rrd
+report "info --json=yes is refused"
+
+### errors
+for c in "info missing.rrd" "fetch missing.rrd AVERAGE" "lastupdate missing.rrd" \
+	"info" "fetch a.rrd" "fetch a.rrd NOSUCHCF" "lastupdate a.rrd a.rrd" \
+	"info --bogus a.rrd"; do
+	rejected $RRDTOOL $c --json && ! grep -q "'json'" rejected.err
+	report -s $? "$c --json fails ($(cat rejected.err))"
+done
+if [ -z "$MSYSTEM" ]; then
+	# the plain output falls back to the local file and fails all the same
+	for c in "info a.rrd" "fetch a.rrd AVERAGE" "lastupdate a.rrd"; do
+		rejected $RRDTOOL $c --json --daemon unix:nosuch.sock \
+			&& grep -q "Unable to connect" rejected.err
+		report -s $? "$c --json without its daemon fails ($(cat rejected.err))"
+	done
+fi
+for c in "last a.rrd" "first a.rrd" "dump a.rrd" "updatev a.rrd N:1:1:1" "list ."; do
+	rejected $RRDTOOL $c --json
+	report -s $? "$c --json is refused ($(cat rejected.err))"
+done
+
+### remote mode: one line of JSON, then the status line
+$RRDTOOL - > remote.txt << HERE
+info --json a.rrd
+info --json missing.rrd
+fetch a.rrd AVERAGE --json -s 1699999800 -e 1700000400
+lastupdate --json a.rrd
+HERE
+report "remote mode"
+[ $(wc -l < remote.txt) = 7 ] \
+	&& sed -n 1p remote.txt | cmp - info.json \
+	&& sed -n 2p remote.txt | grep -q '^OK' \
+	&& sed -n 3p remote.txt | grep -q '^ERROR: ' \
+	&& sed -n 4p remote.txt | cmp - fetch.json \
+	&& sed -n 5p remote.txt | grep -q '^OK' \
+	&& sed -n 6p remote.txt | cmp - last.json \
+	&& sed -n 7p remote.txt | grep -q '^OK'
+report "remote mode: JSON, OK and ERROR lines"
+
+### file names; Windows converts the arguments to its own code page and
+### does not allow quotes in a name
+if [ -z "$MSYSTEM" ]; then
+	N=$'caf\303\251 \360\237\230\200.rrd'
+	if cp a.rrd "$N" 2>/dev/null; then
+		$RRDTOOL info --json "$N" > name.json && is name.json \
+			'j["filename"] == "caf%s %s.rrd" % (chr(0xe9), chr(0x1f600))'
+		report "UTF-8 file name"
+	fi
+	N=$'q"\\\t\n.rrd'
+	if cp a.rrd "$N" 2>/dev/null; then
+		$RRDTOOL info --json "$N" > name.json \
+			&& is name.json 'j["filename"] == "q\"\\\t\n.rrd"'
+		report "file name with quote, backslash and control characters"
+	fi
+	# latin1, overlong, surrogate, cut short; not every file system takes it
+	N=$'\351_\300\257_\355\240\200_\342\202.rrd'
+	if cp a.rrd "$N" 2>/dev/null; then
+		$RRDTOOL info --json "$N" > name.json && is name.json \
+			'j["filename"] == "?_??_???_??.rrd".replace("?", chr(0xfffd))'
+		report "file name that is not UTF-8"
+	fi
+fi
+
+### decimal comma
+for l in de_DE.UTF-8 de_DE.utf8 de_DE fr_FR.UTF-8 fr_FR.utf8; do
+	LC_ALL=$l $RRDTOOL info a.rrd 2>/dev/null | grep -q '\.min = 1,0' || continue
+	LC_ALL=$l $RRDTOOL info --json a.rrd | cmp - info.json \
+		&& LC_ALL=$l $RRDTOOL lastupdate --json a.rrd | cmp - last.json \
+		&& LC_ALL=$l $RRDTOOL fetch --json a.rrd AVERAGE \
+			-s 1699999800 -e 1700000400 | cmp - fetch.json
+	report "same output in locale $l"
+	break
+done
+
+test "$FAILURES" -eq 0
+report "JSON output ($FAILURES failed checks)"
+exit $(( FAILURES > 0 ))

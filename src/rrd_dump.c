@@ -168,7 +168,7 @@ int rrd_dump_cb_r(
             char     *str = NULL;
 
             rpn_compact2str((rpn_cdefds_t *) &(rrd.ds_def[i].par[DS_cdef]),
-                rrd.ds_def, &str);
+                rrd.ds_def, rrd.stat_head->ds_cnt, &str);
 
             //Splitting into 3 writes to avoid allocating memory
             //This is better compared to snprintf as str may be of arbitrary size
@@ -203,7 +203,7 @@ int rrd_dump_cb_r(
 
     for (i = 0; i < rrd.stat_head->rra_cnt; i++) {
 
-        long      timer = 0;
+        long long timer = 0;
 
         rra_start = rra_next;
         rra_next += (rrd.stat_head->ds_cnt
@@ -432,7 +432,8 @@ int rrd_dump_cb_r(
         rrd_seek(rrd_file, (rra_start + (rrd.rra_ptr[i].cur_row + 1)
                             * rrd.stat_head->ds_cnt
                             * sizeof(rrd_value_t)), SEEK_SET);
-        timer = -(long)(rrd.rra_def[i].row_cnt - 1);
+        /* rrd_open keeps (row_cnt - 1) * pdp_cnt * pdp_step within int64_t */
+        timer = -(long long) (rrd.rra_def[i].row_cnt - 1);
         ii = rrd.rra_ptr[i].cur_row;
         for (ix = 0; ix < rrd.rra_def[i].row_cnt; ix++) {
             ii++;
@@ -443,7 +444,8 @@ int rrd_dump_cb_r(
             now = (rrd.live_head->last_up
                    - rrd.live_head->last_up
                    % (rrd.rra_def[i].pdp_cnt * rrd.stat_head->pdp_step))
-                + (timer * (long)rrd.rra_def[i].pdp_cnt * (long)rrd.stat_head->pdp_step);
+                + (time_t) (timer * (long long) rrd.rra_def[i].pdp_cnt
+                            * (long long) rrd.stat_head->pdp_step);
 
             timer++;
 #ifdef HAVE_STRFTIME
@@ -632,7 +634,11 @@ int rrd_dump(
         return (-1);
     }
 
-    rc = rrdc_flush_if_daemon(opt_daemon, options.argv[options.optind]);
+    /* a daemon was named but cannot be reached: do not dump a local file */
+    if (rrdc_connect(opt_daemon) != 0)
+        rc = -1;
+    else
+        rc = rrdc_flush_if_daemon(opt_daemon, options.argv[options.optind]);
     if (opt_daemon != NULL) {
     	free(opt_daemon);
     }
