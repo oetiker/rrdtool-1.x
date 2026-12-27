@@ -3294,8 +3294,11 @@ static command_t list_of_commands[] = { /* {{{ */
      "TUNE",
      handle_request_tune,
      CMD_CONTEXT_CLIENT,
-     "TUNE <filename> [options]\n",
-     "Tunes the given file, takes the parameters as defined in rrdtool.\n"},
+     "TUNE <filename> <count> <word> ...\n",
+     "Tunes the given file. The <count> words are a whole \"rrdtool tune\"\n"
+     "command line, starting with the command name, for example:\n"
+     "  TUNE x.rrd 4 tune x.rrd -h ds:600\n"
+     "See the rrdtune(1) manpage for the options.\n"},
     {
      "DUMP",
      handle_request_dump,
