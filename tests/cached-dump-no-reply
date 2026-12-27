@@ -1,0 +1,94 @@
+#!/bin/bash
+
+# rrdtool dump --daemon ended successfully with an empty dump when the
+# daemon closed the connection before it answered DUMP. A stand-in daemon
+# answers FLUSH and then closes the connection, with no reply or in the
+# middle of a status line.
+
+. $(dirname $0)/functions
+
+if [ -n "$MSYSTEM" ]; then
+	echo "no unix sockets on Windows"
+	exit 77
+fi
+
+# this test talks to its own daemon: stop the one of the
+# rrdcached-tcp/-unix test style and bypass its rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+
+W=$BUILDDIR/`basename $0`_dir
+rm -rf "$W"
+mkdir -p "$W" || fail 1 "mkdir $W"
+make_sock_dir
+SOCK=$RRDTEST_SOCKDIR/no-reply.sock
+SERVER=
+
+cleanup() {
+	local RC=$?
+	[ -n "$SERVER" ] && kill "$SERVER" 2>/dev/null
+	remove_sock_dir
+	rm -rf "$W"
+	exit_checking_valgrind $RC
+}
+trap cleanup EXIT
+
+# the file name asks for the reply: "partial" gets a status line without
+# its end, "half" the start of a dump, "whole" a dump with its end in two
+# pieces, any other name gets nothing
+python3 - "$SOCK" <<'PYEOF' &
+import socket
+import sys
+import time
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sys.argv[1])
+srv.listen(5)
+while True:
+    conn, _ = srv.accept()
+    with conn, conn.makefile("rb") as lines:
+        for line in lines:
+            if line.lower().startswith(b"dump"):
+                if b"partial" in line:
+                    conn.sendall(b"-1 half a line")
+                elif b"half" in line:
+                    conn.sendall(b"<!-- dump -->\n<rrd>\n")
+                elif b"whole" in line:
+                    conn.sendall(b"<!-- dump -->\n<rrd>\n</r")
+                    time.sleep(0.3)
+                    conn.sendall(b"rd>\n")
+                break
+            conn.sendall(b"0 ok\n")
+PYEOF
+SERVER=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	[ -S "$SOCK" ] && break
+	sleep 0.5
+done
+
+check_refused() {
+	$RRDTOOL dump -d "unix:$SOCK" "/$1.rrd" >"$W/out" 2>"$W/err"
+	[ $? != 0 ]
+	report "dump fails when the connection ends with $1"
+	[ ! -s "$W/out" ]
+	report "nothing is written to the dump output ($1)"
+	grep -q "$2" "$W/err"
+	report -s $? "the error is reported ($(cat "$W/err"))"
+}
+
+check_refused nothing "closed the connection without a reply"
+check_refused partial "failed to dump: -1 half a line"
+
+$RRDTOOL dump -d "unix:$SOCK" /half.rrd >"$W/out" 2>"$W/err"
+[ $? != 0 ]
+report "dump fails when the connection ends in the middle of the dump"
+grep -q "ended before the dump was complete" "$W/err"
+report -s $? "the error is reported ($(cat "$W/err"))"
+
+$RRDTOOL dump -d "unix:$SOCK" /whole.rrd >"$W/out"
+report "a complete dump that arrives in pieces is accepted"
+[ "$(tail -n 1 "$W/out")" = "</rrd>" ]
+report "the dump is written to the end"
