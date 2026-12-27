@@ -18,6 +18,8 @@
 #include "rrd_xport.h"
 #include "rrd_i18n.h"
 #include "rrd_client.h"
+#include "rrd_cli_json.h"
+#include "rrd_cli.h"
 
 #include <locale.h>
 
@@ -64,7 +66,7 @@ static void PrintUsage(
         N_
         ("Valid commands: create, update, updatev, graph, graphv,  dump, restore,\n"
          "\t\tlast, lastupdate, first, info, list, fetch, tune,\n"
-         "\t\tresize, xport, flushcached\n");
+         "\t\tresize, xport, flushcached, verify\n");
 
     const char *help_listremote =
         N_("Valid remote commands: quit, ls, cd, mkdir, pwd\n");
@@ -89,7 +91,11 @@ static void PrintUsage(
 
     const char *help_info =
         N_("* info - returns the configuration and status of the RRD\n\n"
-           "\trrdtool info [--daemon|-d <addr> [--noflush|-F]] filename.rrd\n");
+           "\trrdtool info [--json] [--daemon|-d <addr> [--noflush|-F]] filename.rrd\n");
+
+    const char *help_verify =
+        N_("* verify - check the integrity of an RRD without changing it\n\n"
+           "\trrdtool verify [--diagnose-unknown] filename.rrd\n");
 
     const char *help_listrrds =
         N_("* list - returns the list of RRDs\n\n"
@@ -107,7 +113,7 @@ static void PrintUsage(
         N_("* lastupdate - returns the most recent datum stored for\n"
            "  each DS in an RRD\n\n"
            "\trrdtool lastupdate filename.rrd\n"
-           "\t\t[--daemon|-d address]\n");
+           "\t\t[--daemon|-d address] [--json]\n");
 
     const char *help_first =
         N_("* first - show first update time for RRA within an RRD\n\n"
@@ -138,7 +144,8 @@ static void PrintUsage(
            "\trrdtool fetch filename.rrd CF\n"
            "\t\t[-r|--resolution resolution]\n"
            "\t\t[-s|--start start] [-e|--end end]\n"
-           "\t\t[-a|--align-start]\n" "\t\t[-d|--daemon <address>]\n");
+           "\t\t[-a|--align-start]\n"
+           "\t\t[-d|--daemon <address>] [--json]\n");
 
     const char *help_flushcached =
         N_("* flushcached - flush cached data out to an RRD file\n\n"
@@ -272,7 +279,7 @@ static void PrintUsage(
         C_LASTUPDATE, C_FIRST, C_UPDATE, C_FETCH, C_GRAPH, C_GRAPHV,
         C_TUNE,
         C_RESIZE, C_XPORT, C_QUIT, C_LS, C_CD, C_MKDIR, C_PWD,
-        C_UPDATEV, C_FLUSHCACHED
+        C_UPDATEV, C_FLUSHCACHED, C_VERIFY
     };
     int       help_cmd = C_NONE;
 
@@ -283,6 +290,8 @@ static void PrintUsage(
             help_cmd = C_DUMP;
         else if (!strcmp(cmd, "info"))
             help_cmd = C_INFO;
+        else if (!strcmp(cmd, "verify"))
+            help_cmd = C_VERIFY;
         else if (!strcmp(cmd, "list"))
             help_cmd = C_LIST;
         else if (!strcmp(cmd, "restore"))
@@ -343,6 +352,9 @@ static void PrintUsage(
         break;
     case C_INFO:
         puts(_(help_info));
+        break;
+    case C_VERIFY:
+        puts(_(help_verify));
         break;
     case C_LIST:
         puts(_(help_listrrds));
@@ -709,7 +721,9 @@ static int HandleInputLine(
         return 0;
     }
 
-    if (strcmp("create", argv[1]) == 0)
+    if (rrd_cli_json(argc - 1, &argv[1])) {
+        /* the command had the option --json and is done */
+    } else if (strcmp("create", argv[1]) == 0)
         rrd_create(argc - 1, &argv[1]);
     else if (strcmp("dump", argv[1]) == 0)
         rrd_dump(argc - 1, &argv[1]);
@@ -866,6 +880,8 @@ static int HandleInputLine(
         rrd_tune(argc - 1, &argv[1]);
     else if (strcmp("flushcached", argv[1]) == 0)
         rrd_flushcached(argc - 1, &argv[1]);
+    else if (strcmp("verify", argv[1]) == 0)
+        rrd_cli_verify(argc - 1, &argv[1]);
     else {
         rrd_set_error("unknown function '%s'", argv[1]);
     }
