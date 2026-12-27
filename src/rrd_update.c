@@ -313,7 +313,6 @@ rrd_info_t *rrd_update_v(
     int      extra_flags = _rrd_lock_default();
     rrd_info_t *result = NULL;
     rrd_infoval_t rc;
-    char *opt_daemon = NULL;
 
     rc.u_int = -1;
 
@@ -337,15 +336,6 @@ rrd_info_t *rrd_update_v(
             rrd_set_error("%s", options.errmsg);
             goto end_tag;
         }
-    }
-
-    opt_daemon = getenv (ENV_RRDCACHED_ADDRESS);
-    if (opt_daemon != NULL && ! strcmp(opt_daemon,"")) {
-        rrd_set_error ("The \"%s\" environment variable is defined, "
-                "but \"%s\" cannot work with rrdcached. Either unset "
-                "the environment variable or use \"update\" instead.",
-                ENV_RRDCACHED_ADDRESS, options.argv[0]);
-        goto end_tag;
     }
 
     /* need at least 2 arguments: filename, data. */
