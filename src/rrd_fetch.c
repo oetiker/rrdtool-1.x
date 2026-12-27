@@ -265,10 +265,7 @@ int rrd_fetch_empty(
         goto out_error;
     }
     if (*step == 0) *step = (*end - *start) / 100;
-    if (*step == 0) {
-        rrd_set_error("fetch step is zero");
-        goto out_error;
-    }
+    if (*step == 0) *step = 1;  /* less than 100 seconds */
     *start -= (*start % *step);
     *end += (*step - *end % *step);
     rows = (*end - *start) / *step + 1;
