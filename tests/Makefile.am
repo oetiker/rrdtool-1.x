@@ -50,6 +50,7 @@ EXTRA_DIST = Makefile.am \
 	pdp-calc1 pdp-calc1-1-avg-60.output pdp-calc1-1-avg-300.output pdp-calc1-1-max-300.output
 
 script_tests += update-open-pdp-error
+script_tests += list-recursion-errors
 
 # NB: AM_TESTS_ENVIRONMENT not available until automake 1.12
 AM_TESTS_ENVIRONMENT = \
@@ -81,7 +82,8 @@ check_PROGRAMS = \
 	tune-legacy-version \
 	tune-daemon-error \
 	tune-legacy-aberrant \
-	client-header-standalone
+	client-header-standalone \
+	list-oom
 
 script_tests += security-error-format
 CLEANFILES += security-error-format-cached.log
@@ -118,6 +120,10 @@ tune_legacy_version_SOURCES = \
 
 tune_legacy_version_LDADD = \
 	${top_builddir}/src/librrd.la
+
+# helper for list-recursion-errors
+list_oom_SOURCES = test_list_oom.c
+list_oom_LDADD = ${top_builddir}/src/librrd.la
 
 tune_daemon_error_SOURCES = \
 	test_tune_daemon_error.c
