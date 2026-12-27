@@ -144,6 +144,7 @@ typedef int (*rrd_fetch_cb_t)(
 #define RRD_LOCK_BLOCK   (2<<7)
 #define RRD_LOCK_TRY     (3<<7)
 #define RRD_LOCK_MASK    (3<<7)
+#define RRD_PRIVATE      (1<<9) /* stage edits in a private writable mapping */
 
     enum cf_en rrd_cf_conv(
     const char *string);

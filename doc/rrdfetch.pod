@@ -10,6 +10,7 @@ S<[B<--start>|B<-s> I<start>]>
 S<[B<--end>|B<-e> I<end>]>
 S<[B<--align-start>|B<-a>]>
 S<[B<--daemon>|B<-d> I<address>]>
+S<[B<--json>]>
 
 =head1 DESCRIPTION
 
@@ -76,7 +77,32 @@ integers". Positive values are interpreted as seconds since epoch, negative
 values (and zero) are interpreted as relative to I<now>. So "1272535035" refers
 to "09:57:15 (UTC), April 29th 2010" and "-3600" means "one hour ago".
 
+=item B<--json>
+
+Print the data as one line of JSON. See L</JSON OUTPUT>.
+
 =back
+
+=head2 JSON OUTPUT
+
+With B<--json> the output is one JSON object on a single line, here with line
+breaks added:
+
+ {"start":1700000100,"end":1700000700,"step":300,
+  "ds_names":["in","out"],
+  "data":[[1700000400,1.5,null],[1700000700,2.5,3]]}
+
+Each row of C<data> starts with the time, which is the end of the interval the
+row covers, followed by one value per data source in the order of C<ds_names>.
+The first row is at C<start> + C<step>, the last one at C<end>.
+
+Unknown values are C<null>. JSON has no number for infinity, so it is the
+string C<"Infinity"> or C<"-Infinity">. Numbers have as many digits
+as it takes to read back the stored value, and always a decimal point, whatever
+the locale.
+
+Later versions of RRDtool may add fields, but do not rename or remove the
+ones described here, so a program should ignore fields it does not know.
 
 =head2 RESOLUTION INTERVAL
 

@@ -1,0 +1,32 @@
+#!/bin/bash
+
+# graph --use-nan-for-all-missing-data failed with "fetch step is zero" when
+# an RRD file was missing and the graph covered less than 100 seconds.
+
+. $(dirname $0)/functions
+
+# stop the daemon of the rrdcached-tcp/-unix test style and bypass its
+# rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+require_graph
+
+W=$BUILDDIR/`basename $0`_dir
+rm -rf "$W"
+mkdir -p "$W" || fail 1 "mkdir $W"
+# relative paths: a graph DEF cannot take the ':' of a Windows path
+cd "$W" || fail 1 "cd $W"
+trap 'RC=$?; cd ..; rm -rf "$W"; exit_checking_valgrind $RC' EXIT
+
+for seconds in 1 50 99 100 1000; do
+	$RRDTOOL graph g.png --use-nan-for-all-missing-data \
+		-s 1200000000 -e $((1200000000 + seconds)) \
+		DEF:x=no-such-file.rrd:a:LAST LINE1:x
+	report "graph of $seconds seconds without the RRD file"
+	[ -s g.png ]
+	report "the image of $seconds seconds is written"
+	rm -f g.png
+done
