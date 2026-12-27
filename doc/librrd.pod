@@ -435,10 +435,10 @@ off the RRD.
 
 Create RRD database of path C<filename>.
 The RRD will have a step size of C<pdp_step> seconds and start
-collecting data after C<last_up>, a unix epoch timestamp. The number of
-data sources and RRAs C<argc> and the definitions of the data sources and RRAs C<argv>. Lastly whether or
-not to overwrite an existing RRD if one is found with the same
-filename; C<no_overwrite>.
+collecting data after C<last_up>, a unix epoch timestamp. C<argv> holds
+the C<argc> definitions of the data sources and RRAs. If C<no_overwrite>
+is not 0, an existing file with the same name is not overwritten and the
+call fails.
 
 =item B<rrd_client_create_r2(rrd_client_t *client, const char *filename, unsigned long pdp_step, time_t last_up, int no_overwrite, const char **sources, const char *template, int argc, const char **argv)>
 
@@ -532,9 +532,10 @@ sent or the daemon reported an error.
 Daemon counterpart of B<rrd_dump_cb_r>: the daemon writes pending updates
 for C<filename> and sends the XML dump of the file, which is passed on, in
 pieces, to C<output_cb> together with C<cb_userdata>. C<opt_header> is one
-of C<"none">, C<"dtd"> or C<"xsd"> and may be C<NULL>; current daemons
-ignore it and always send the DTD header. Returns 0 on success and -1 on
-error.
+of C<"none">, C<"dtd"> or C<"xsd">; C<NULL> means C<"dtd">. Older versions of
+rrdcached ignore it and always send the DTD header. Returns 0 on success and
+-1 on error. If the connection ends before the dump is complete, that is an
+error too; C<output_cb> has then already received a part of the dump.
 
 =item B<rrd_client_stats_get(rrd_client_t *client, rrdc_stats_t **ret_stats)>
 

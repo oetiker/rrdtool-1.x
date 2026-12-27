@@ -877,8 +877,10 @@ send the C<dtd> header.
 
 Unlike the other commands, a successful B<DUMP> sends no status line: the
 reply is the XML document itself, and the daemon closes the connection
-at its end. If the dump cannot be started, the reply is a single status line
-with a negative status, and the connection stays open.
+at its end. A complete dump ends with the line C<< </rrd> >>; if the connection
+closes before that line, the dump failed and is incomplete. If the dump cannot
+be started, for example because I<header> is unknown, the reply is a single
+status line with a negative status, and the connection stays open.
 
 =item B<BATCH>
 
