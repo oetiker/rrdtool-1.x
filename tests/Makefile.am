@@ -23,6 +23,7 @@ script_tests += cached-dump-access
 script_tests += cached-dump-header
 script_tests += cached-dump-no-reply
 script_tests += remote-open-error
+script_tests += cached-client-reconnect
 script_tests += unreachable-daemon
 script_tests += list-symlink-loop
 script_tests += restore-number-words
@@ -202,6 +203,13 @@ check_PROGRAMS += rrd-fetch-r2
 endif
 rrd_fetch_r2_SOURCES = test_fetch_r2.c
 rrd_fetch_r2_LDADD = ${top_builddir}/src/librrd.la -lm
+
+# defines its own getaddrinfo() to give one name several addresses
+if BUILD_RRDCACHED
+check_PROGRAMS += rrd-client-reconnect
+endif
+rrd_client_reconnect_SOURCES = test_rrd_client_reconnect.c
+rrd_client_reconnect_LDADD = ${top_builddir}/src/librrd.la
 
 if BUILD_RRDCACHED
 if HAVE_STATIC_LIBRRD

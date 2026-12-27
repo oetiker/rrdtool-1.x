@@ -23,6 +23,7 @@
 /numeric-limits
 /hw-failures
 /tune-legacy-aberrant
+/rrd-client-reconnect
 /client-header-standalone
 /rrd-client-api
 /client-response-parsing
