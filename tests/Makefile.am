@@ -54,6 +54,7 @@ AM_TESTS_ENVIRONMENT = \
 	TOP_BUILDDIR=${abs_top_builddir} ; export TOP_BUILDDIR ;
 
 script_tests += update-compute-only
+script_tests += updatev-daemon-address
 script_tests += create-seasonal-period
 script_tests += tune-smoothing-window-v3
 
