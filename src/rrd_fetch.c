@@ -195,10 +195,13 @@ int rrd_fetch(
 
     cf = options.argv[options.optind + 1];
 
-    rrdc_connect (opt_daemon);
-    if (rrdc_is_connected (opt_daemon))
-	    status = rrdc_fetch (options.argv[options.optind],
-			    cf, start, end, step, ds_cnt, ds_namv, data);
+    if (rrdc_connect (opt_daemon) != 0)
+	    /* a daemon was named but cannot be reached: no local data */
+	    status = -1;
+    else if (rrdc_is_connected (opt_daemon))
+	    /* rrdc_fetch_r2 passes the -r resolution on, as the local path does */
+	    status = rrdc_fetch_r2 (options.argv[options.optind],
+			    cf, start, end, step, 0, NULL, ds_cnt, ds_namv, data);
 
     else
 	    status = rrd_fetch_r(options.argv[options.optind],
@@ -262,10 +265,7 @@ int rrd_fetch_empty(
         goto out_error;
     }
     if (*step == 0) *step = (*end - *start) / 100;
-    if (*step == 0) {
-        rrd_set_error("fetch step is zero");
-        goto out_error;
-    }
+    if (*step == 0) *step = 1;  /* less than 100 seconds */
     *start -= (*start % *step);
     *end += (*step - *end % *step);
     rows = (*end - *start) / *step + 1;

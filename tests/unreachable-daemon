@@ -1,0 +1,105 @@
+#!/bin/bash
+
+# A command that names an rrdcached which cannot be reached, with --daemon
+# or RRDCACHED_ADDRESS, must fail without touching local files. Most
+# commands printed the data of the local file first and then the error,
+# and create made a local file and reported success.
+
+. $(dirname $0)/functions
+
+# this test names its own daemon: stop the one of the rrdcached-tcp/-unix
+# test style and bypass its rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+
+W=$BUILDDIR/`basename $0`_dir
+rm -rf "$W"
+mkdir -p "$W" || fail 1 "mkdir $W"
+# relative paths: a graph DEF cannot take the ':' of a Windows path
+cd "$W" || fail 1 "cd $W"
+case "$RRDTOOL" in
+	/*|*valgrind*) ;;
+	*) fail 1 "RRDTOOL must be an absolute path: $RRDTOOL" ;;
+esac
+trap 'RC=$?; cd ..; rm -rf "$W"; exit_checking_valgrind $RC' EXIT
+
+# port 1 on the local host: nothing listens there
+ADDR=127.0.0.1:1
+
+$RRDTOOL create a.rrd --start 1200000000 --step 10 \
+	DS:a:GAUGE:20:U:U RRA:LAST:0.5:1:10
+report create
+$RRDTOOL update a.rrd 1200000010:1 1200000020:2
+report update
+
+# refuse NAME ARGS...: rrdtool ARGS must fail, name the reason and print
+# nothing on stdout
+refuse() {
+	local NAME="$1"
+	shift
+	$RRDTOOL "$@" >out 2>err
+	[ $? != 0 ]
+	report "$NAME fails"
+	[ ! -s out ]
+	report "$NAME prints no data"
+	grep -q "Unable to connect to rrdcached" err
+	report "$NAME reports the connection error"
+}
+
+# all NAME [OPTION]: every command that reads a file or creates one
+all() {
+	local N="$1"
+	shift
+	refuse "dump $N" dump "$@" a.rrd
+	refuse "dump to a file $N" dump "$@" a.rrd a.xml
+	[ ! -e a.xml ]
+	report "dump $N writes no file"
+	refuse "fetch $N" fetch a.rrd LAST "$@"
+	refuse "first $N" first a.rrd "$@"
+	refuse "last $N" last a.rrd "$@"
+	refuse "lastupdate $N" lastupdate a.rrd "$@"
+	refuse "info $N" info a.rrd "$@"
+	refuse "info --noflush $N" info --noflush a.rrd "$@"
+	refuse "list $N" list "$@" .
+	refuse "list --noflush $N" list --noflush "$@" .
+	refuse "xport $N" xport "$@" -s 1200000000 -e 1200000020 \
+		DEF:x=a.rrd:a:LAST XPORT:x
+	refuse "create $N" create new.rrd "$@" --step 10 \
+		DS:a:GAUGE:20:U:U RRA:LAST:0.5:1:10
+	[ ! -e new.rrd ]
+	report "create $N makes no local file"
+	refuse "update $N" update a.rrd "$@" 1200000030:3
+	refuse "flushcached $N" flushcached "$@" a.rrd
+}
+
+all "with --daemon" --daemon $ADDR
+refuse "tune with --daemon" tune a.rrd --daemon $ADDR --heartbeat a:30
+
+export RRDCACHED_ADDRESS=$ADDR
+all "with RRDCACHED_ADDRESS"
+refuse "tune with RRDCACHED_ADDRESS" tune a.rrd --heartbeat a:30
+
+unset RRDCACHED_ADDRESS
+[ "$($RRDTOOL last a.rrd)" = 1200000020 ]
+report "the local file is unchanged"
+
+if $RRDTOOL graph - 2>&1 | grep -q "compiled without graphics"; then
+	exit 0
+fi
+G="-s 1200000000 -e 1200000020"
+refuse "graph with --daemon" graph g.png --daemon $ADDR $G \
+	DEF:x=a.rrd:a:LAST LINE1:x
+[ ! -e g.png ]
+report "graph with --daemon writes no image"
+refuse "graph with a daemon in the DEF" graph g.png $G \
+	"DEF:x=a.rrd:a:LAST:daemon=127.0.0.1\\:1" LINE1:x
+[ ! -e g.png ]
+report "graph with a daemon in the DEF writes no image"
+
+# -Z asks for empty values where data is missing, for whatever reason
+$RRDTOOL graph g.png -Z --daemon $ADDR -s 1200000000 -e 1200004000 \
+	DEF:x=a.rrd:a:LAST LINE1:x
+report "graph -Z draws without the unreachable data"

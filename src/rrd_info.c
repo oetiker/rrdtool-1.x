@@ -118,6 +118,14 @@ rrd_info_t *rrd_info(
         return NULL;
     }
 
+    /* a daemon was named but cannot be reached: no local data */
+    if (rrdc_connect (opt_daemon) != 0) {
+        if (opt_daemon != NULL) {
+            free (opt_daemon);
+        }
+        return NULL;
+    }
+
     if (flushfirst) {
         status = rrdc_flush_if_daemon(opt_daemon, options.argv[options.optind]);
         if (status) {
@@ -128,7 +136,6 @@ rrd_info_t *rrd_info(
         }
     }
 
-    rrdc_connect (opt_daemon);
     if (rrdc_is_connected (opt_daemon))
         info = rrdc_info(options.argv[options.optind]);
     else
@@ -191,7 +198,7 @@ rrd_info_t *rrd_info_r(
             char     *buffer = NULL;
 
             rpn_compact2str((rpn_cdefds_t *) &(rrd.ds_def[i].par[DS_cdef]),
-                            rrd.ds_def, &buffer);
+                            rrd.ds_def, rrd.stat_head->ds_cnt, &buffer);
             info.u_str = buffer;
             cd = rrd_info_push(cd,
                                sprintf_alloc("ds[%s].cdef",

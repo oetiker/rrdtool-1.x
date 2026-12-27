@@ -218,8 +218,10 @@ int rrd_xport(
     {                   /* try to connect to rrdcached */
         int       status = rrdc_connect(im.daemon_addr);
 
-        if (status != 0)
-            return status;
+        if (status != 0) {
+            im_free(&im);
+            return -1;
+        }
     }
 
     if (rrd_xport_fn(&im, start, end, step, col_cnt, legend_v, data, 0) == -1) {

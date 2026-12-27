@@ -1,0 +1,232 @@
+#!/bin/bash
+
+# The client asks for FETCHBIN with step= and columns, and leaves out what
+# the daemon refuses, on that connection from then on. Run xport and fetch
+# against a fake rrdcached that plays each generation, record the
+# requests, and check them and the results:
+#   plain   FETCH without columns
+#   cols    FETCH with columns, no FETCHBIN
+#   bin     FETCHBIN and columns, no step=
+#   denied  as bin, but FETCHBIN refused ("rrdcached -P", permissions)
+#   step    FETCHBIN, columns and step=; replies in big-endian byte order
+# Also checks that DEFs on the same file and CF share one fetch that asks
+# for all their data sources.
+
+. $(dirname $0)/functions
+
+if [ -n "$MSYSTEM" ]; then
+	echo "no unix sockets on Windows"
+	exit 77
+fi
+command -v python3 >/dev/null 2>&1 || exit 77
+
+# this test runs its own (fake) daemon: stop the one of the
+# rrdcached-tcp/-unix test style and bypass its rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+
+W=$BUILDDIR/`basename $0`_dir
+rm -rf "$W"
+mkdir -p "$W" || fail 1 "mkdir $W"
+W=$(readlink -f -- "$W")
+make_sock_dir
+SOCK=$RRDTEST_SOCKDIR/legacy.sock
+FAKE_PID=
+
+cleanup() {
+	local RC=$?
+	[ -n "$FAKE_PID" ] && kill $FAKE_PID 2>/dev/null
+	remove_sock_dir
+	rm -rf "$W"
+	exit_checking_valgrind $RC
+}
+trap cleanup EXIT
+
+cat > "$W/fake.py" <<'PYEOF'
+# fake rrdcached: python3 fake.py MODE SOCKET LOGFILE
+import os, socket, struct, sys
+
+mode, path, logname = sys.argv[1:4]
+VALUES = {'a': 1.0, 'b': 2.0, 'c': 4.0}
+
+def fetch(words, binary):
+    if len(words) < 5:
+        return b'-1 this fake wants start and end\n'
+    start, end = int(words[3]), int(words[4])
+    step, cols = 300, []
+    for w in words[5:]:
+        if w.startswith('step=') and mode == 'step':
+            step = max(300, int(w[5:]) // 300 * 300)
+        elif mode in ('plain',) or w.startswith('step='):
+            return ('-1 field %s not found in %s\n' % (w, words[1])).encode()
+        else:
+            cols.append(w)
+    for c in cols:
+        if c not in VALUES:
+            return ('-1 field %s not found in %s\n' % (c, words[1])).encode()
+    cols = cols or sorted(VALUES)
+    start = start // step * step
+    end = -(-end // step) * step
+    rows = (end - start) // step
+    head = ['FlushVersion: 1', 'Start: %d' % start, 'End: %d' % end,
+            'Step: %d' % step, 'DSCount: %d' % len(cols)]
+    if binary:
+        out = ('%d Success\n' % (5 + len(cols)) + '\n'.join(head) + '\n').encode()
+        for c in cols:
+            # mode step answers in big-endian byte order, so that the
+            # client's byte swapping is tested on little-endian hosts too
+            order = ('BIG', '>') if mode == 'step' else ('LITTLE', '<')
+            out += ('DSName-%s: BinaryData %d 8 %s\n'
+                    % (c, rows, order[0])).encode()
+            out += struct.pack(order[1] + '%dd' % rows,
+                               *([VALUES[c]] * rows)) + b'\n'
+        return out
+    lines = head + ['DSName: ' + ' '.join(cols)]
+    for r in range(rows):
+        lines.append('%10d: ' % (start + (r + 1) * step)
+                     + ' '.join('%0.17e' % VALUES[c] for c in cols))
+    return ('%d Success\n' % len(lines) + '\n'.join(lines) + '\n').encode()
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(5)
+log = open(logname, 'a', buffering=1)
+while True:
+    conn, _ = srv.accept()
+    f = conn.makefile('rb')
+    for raw in f:
+        line = raw.decode().rstrip('\n')
+        log.write(line + '\n')
+        words = line.split(' ')
+        cmd = words[0].upper()
+        if cmd == 'PING':
+            reply = b'0 PONG\n'
+        elif cmd == 'FETCH' or (cmd == 'FETCHBIN' and mode in ('bin', 'step')):
+            reply = fetch(words, cmd == 'FETCHBIN')
+        elif cmd == 'FETCHBIN' and mode == 'denied':
+            reply = b'-1 Permission denied.\n'
+        else:
+            reply = ('-1 Unknown command: %s\n' % words[0]).encode()
+        conn.sendall(reply)
+    conn.close()
+PYEOF
+
+F=$W/legacy.rrd
+START=1200000000
+END=$((START + 6 * 3600))
+
+start_fake() {
+	rm -f "$SOCK" "$W/requests.log"
+	python3 "$W/fake.py" "$1" "$SOCK" "$W/requests.log" &
+	FAKE_PID=$!
+	for i in $(seq 1 50); do
+		[ -S "$SOCK" ] && return 0
+		sleep 0.1
+	done
+	fail 1 "fake daemon ($1) did not start"
+}
+
+stop_fake() {
+	kill $FAKE_PID 2>/dev/null
+	wait $FAKE_PID 2>/dev/null
+	FAKE_PID=
+}
+
+# requests MODE: the FETCH/FETCHBIN lines the client sent, with the
+# file name and times replaced, one per line
+requests() {
+	sed -e "s|$F|F|" -e "s| $START $END| S E|" "$W/requests.log"
+}
+
+expect_requests() {
+	local what="$1" want="$2" got
+	got=$(requests)
+	if [ "$got" = "$want" ]; then
+		ok "$what"
+	else
+		fail 1 "$what: sent"$'\n'"$got"$'\n'"expected"$'\n'"$want"
+	fi
+}
+
+# s = a + b = 3, m = MAX of c = 4, at every row. --step 60 is finer than
+# the data (300 s), so the step of a DEF changes once its data is fetched:
+# the DEFs still to come on the same file and CF must reuse that fetch.
+xport() {
+	$RRDTOOL xport --daemon "unix:$SOCK" --start $START --end $END --step 60 \
+		DEF:a=$F:a:AVERAGE DEF:b=$F:b:AVERAGE DEF:m=$F:c:MAX \
+		CDEF:s=a,b,+ XPORT:s XPORT:m
+}
+
+check_xport() {
+	local what="$1" out rows good
+	out=$(xport)
+	report "$what: xport"
+	rows=$(echo "$out" | grep -c '<row>')
+	good=$(echo "$out" | grep -c '<v>3.0000000000e+00</v><v>4.0000000000e+00</v>')
+	if [ "$rows" -gt 0 ] && [ "$rows" = "$good" ]; then
+		ok "$what: xport values ($rows rows)"
+	else
+		fail 1 "$what: xport values ($good of $rows rows right)"$'\n'"$out"
+	fi
+}
+
+# run_mode MODE WHAT EXPECTED: xport through a fake daemon of MODE and
+# check the requests it got
+run_mode() {
+	start_fake "$1"
+	check_xport "$1"
+	expect_requests "$1: $2" "$3"
+	stop_fake
+}
+
+run_mode plain "plain FETCH after FETCHBIN was unknown, once" \
+"FETCHBIN F AVERAGE S E step=60 a b
+FETCH F AVERAGE S E
+FETCH F MAX S E"
+
+run_mode cols "plain FETCH after FETCHBIN was unknown, once" \
+"FETCHBIN F AVERAGE S E step=60 a b
+FETCH F AVERAGE S E
+FETCH F MAX S E"
+
+run_mode bin "FETCHBIN without step after step= was refused, once" \
+"FETCHBIN F AVERAGE S E step=60 a b
+FETCHBIN F AVERAGE S E a b
+FETCHBIN F MAX S E c"
+
+run_mode denied "FETCH after FETCHBIN was refused, then without step" \
+"FETCHBIN F AVERAGE S E step=60 a b
+FETCH F AVERAGE S E step=60 a b
+FETCH F AVERAGE S E a b
+FETCH F MAX S E c"
+
+run_mode step "FETCHBIN with step and columns" \
+"FETCHBIN F AVERAGE S E step=60 a b
+FETCHBIN F MAX S E step=60 c"
+
+# rrdtool fetch -r passes the resolution on
+start_fake step
+out=$($RRDTOOL fetch --daemon "unix:$SOCK" $F AVERAGE -r 1800 -s $START -e $END)
+report "fetch -r 1800"
+expect_requests "fetch -r 1800 sends step=1800" \
+"FETCHBIN F AVERAGE S E step=1800"
+# rows 1800 s apart, with all three data sources
+T=$(echo "$out" | grep '^ *[0-9]*: ' | head -2 | cut -d: -f1 | tr -d ' ')
+if echo "$out" | head -1 | grep -q 'a *b *c' &&
+	[ "$(echo $T | awk '{print $2 - $1}')" = 1800 ]; then
+	ok "fetch -r 1800 output"
+else
+	fail 1 "fetch -r 1800 output"$'\n'"$out"
+fi
+stop_fake
+
+start_fake plain
+out=$($RRDTOOL fetch --daemon "unix:$SOCK" $F AVERAGE -r 1800 -s $START -e $END)
+report "fetch -r 1800, plain daemon"
+expect_requests "fetch -r 1800, plain daemon: no step" \
+"FETCHBIN F AVERAGE S E step=1800
+FETCH F AVERAGE S E"
+stop_fake
