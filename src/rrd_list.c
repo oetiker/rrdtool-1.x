@@ -46,12 +46,20 @@ static char *move_past_prefix(const char *prefix, const char *string)
 	return (char *)&(string[index]);
 }
 
+/* The name must end in ".rrd"; an earlier ".rrd" in it does not matter. */
+static int has_rrd_suffix(const char *name)
+{
+	size_t len = strlen(name);
+
+	return len >= 4 && strcmp(name + len - 4, ".rrd") == 0;
+}
+
 static char *rrd_list_rec(int recursive, const char *root, const char *dirname)
 {
 	struct stat st;
 	struct dirent *entry;
 	DIR *dir;
-	char *out = NULL, *out_rec = NULL, *out_short, *next, *ptr;
+	char *out = NULL, *out_rec = NULL, *out_short, *next;
 	char *current = NULL, *fullpath = NULL;
 	int saved_errno;
 	int is_link;
@@ -131,13 +139,8 @@ static char *rrd_list_rec(int recursive, const char *root, const char *dirname)
 
 			if (S_ISREG(st.st_mode)) {
 
-				ptr = strstr(entry->d_name, ".rrd");
-
-	 			/* strlen() used to make sure it's matching
-	 			 * the end of string. Non-rrd-suffixed regular
-	 			 * files are skipped.
-	 			 */
-				if (ptr == NULL || strlen(ptr) != 4) {
+				/* Non-rrd-suffixed regular files are skipped. */
+				if (!has_rrd_suffix(entry->d_name)) {
 					continue;
 				}
 			} else if (!S_ISDIR(st.st_mode)) {
@@ -239,12 +242,8 @@ char *rrd_list_r(int recursive, const char *dirname)
 		return out;
 	}
 
-	/* If 'dirname' matches an RRD file, then return it.
-	 * strlen() used to make sure it's matching the end of string.
-	 */
-	ptr = strstr(dirname, ".rrd");
-
-	if (ptr != NULL && strlen(ptr) == 4) {
+	/* If 'dirname' matches an RRD file, then return it. */
+	if (has_rrd_suffix(dirname)) {
 
 		if (stat(dirname, &st)) {
 			return NULL;

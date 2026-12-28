@@ -41,6 +41,9 @@ $RRDTOOL create "$B/a.rrd" --start 1300000000 --step 300 \
 	DS:a:GAUGE:600:U:U RRA:AVERAGE:0.5:1:10
 report "create"
 cp "$B/a.rrd" "$B/sub/b.rrd"
+# only the end of the name counts, not the first ".rrd" in it
+cp "$B/a.rrd" "$B/sub/c.rrd.rrd"
+cp "$B/a.rrd" "$B/sub/d.rrd.bak"
 mkfifo "$B/fifo" "$B/fifo.rrd" "$B/sub/fifo.rrd"
 report "mkfifo"
 # relative socket paths: the full path may be too long for a socket
@@ -65,7 +68,13 @@ check() {
 check "list shows only directories and RRD files" "a.rrd
 sub" $RRDTOOL list "$B"
 check "list --recursive shows only RRD files" "a.rrd
-sub/b.rrd" $RRDTOOL list --recursive "$B"
+sub/b.rrd
+sub/c.rrd.rrd" $RRDTOOL list --recursive "$B"
+mkdir "$W/x.rrd.d" && cp "$B/a.rrd" "$W/x.rrd.d/"
+check "list of one file with two .rrd in its name" "c.rrd.rrd" \
+	$RRDTOOL list "$B/sub/c.rrd.rrd"
+check "list of one file in a directory with .rrd in its name" "a.rrd" \
+	$RRDTOOL list "$W/x.rrd.d/a.rrd"
 
 make_sock_dir
 SOCK=unix:$RRDTEST_SOCKDIR/`basename $0`.sock
@@ -79,7 +88,8 @@ done
 check "LIST shows only directories and RRD files" "a.rrd
 sub" $RRDTOOL list --daemon "$SOCK" /
 check "LIST RECURSIVE shows only RRD files" "a.rrd
-sub/b.rrd" $RRDTOOL list --recursive --daemon "$SOCK" /
+sub/b.rrd
+sub/c.rrd.rrd" $RRDTOOL list --recursive --daemon "$SOCK" /
 
 test "$FAILURES" -eq 0
 report "list-special-files ($FAILURES failed checks)"
