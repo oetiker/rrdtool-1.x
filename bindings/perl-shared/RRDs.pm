@@ -7,7 +7,7 @@ use vars qw(@ISA $VERSION);
 
 require DynaLoader;
 
-$VERSION=1.011000;
+$VERSION=1.911000;  # starting version "1.10.x" version is not monotonic anymore. To keep it monotonic (mean version "1.10.x" is bigger than "1.9.x") number 9 must persist in version number.
 
 bootstrap RRDs $VERSION;
 
