@@ -1,0 +1,34 @@
+#!/bin/bash
+
+# updatev writes the file directly and does not use RRDCACHED_ADDRESS. It
+# refused to run when the variable was set but empty.
+
+. $(dirname $0)/functions
+
+# stop the daemon of the rrdcached-tcp/-unix test style and bypass its
+# rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+
+RRD=$BUILDDIR/$(basename $0).rrd
+trap 'RC=$?; rm -f "$RRD"; exit_checking_valgrind $RC' EXIT
+
+$RRDTOOL create "$RRD" --start 1200000000 --step 10 \
+	DS:a:GAUGE:20:U:U RRA:LAST:0.5:1:10
+report create
+
+export RRDCACHED_ADDRESS=
+$RRDTOOL updatev "$RRD" 1200000010:1
+report "updatev with an empty RRDCACHED_ADDRESS"
+
+export RRDCACHED_ADDRESS=127.0.0.1:1
+$RRDTOOL updatev "$RRD" 1200000020:2
+report "updatev with an address in RRDCACHED_ADDRESS"
+
+unset RRDCACHED_ADDRESS
+LAST=$($RRDTOOL last "$RRD" | tr -d '\r')
+[ "$LAST" = 1200000020 ]
+report "both updates are in the file (last is $LAST)"

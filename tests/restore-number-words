@@ -1,0 +1,52 @@
+#!/bin/bash
+
+# rrdtool restore reads the words for NaN and infinity that dumps of all
+# systems contain, and refuses other text.  It used to take every text with
+# "nan" or "inf" in it, so "banana" became NaN.
+
+. $(dirname $0)/functions
+
+require_restore
+
+# the checks look at the file itself, which these runs keep elsewhere
+exit_if_cached_running 77 "SKIP: needs local files"
+
+# check every value, not just up to the first failure
+CONTINUE=yes
+
+B=$BUILDDIR/$(basename $0)
+
+restore() {
+	sed "s|<v>[^<]*</v></row>|<v>$1</v></row>|" $B.xml > $B-in.xml
+	rm -f $B-r.rrd
+	$RRDTOOL restore $B-in.xml $B-r.rrd > $B.out 2>&1
+}
+
+$RRDTOOL create $B.rrd --start 1300000000 --step 60 \
+	DS:a:GAUGE:120:U:U RRA:LAST:0.5:1:3 || fail $? create
+$RRDTOOL dump $B.rrd > $B.xml || fail $? dump
+
+for v in banana infix nanxyz 5abc 1.#XYZ "nan(x" ""; do
+	restore "$v"
+	[ $? != 0 ] && grep -q "'$v' is not a number" $B.out
+	report -s $? "'$v' is refused ($(cat $B.out))"
+done
+
+while read want words; do
+	for v in $words; do
+		restore "$v" || fail $? "'$v' is taken ($(cat $B.out))"
+		# Windows prints fewer decimals
+		GOT=$($RRDTOOL dump $B-r.rrd | sed -n 's|.*<row><v>\(.*\)</v></row>.*|\1|p' \
+			| sed 's/\.0*e/e/' | sort -u)
+		[ "$GOT" = "$want" ]
+		report -s $? "'$v' is read as $want (got $GOT)"
+	done
+done << EOF
+NaN NaN nan -nan nan(ind) -nan(ind) NaNQ NaNS 1.#QNAN 1.#QNANe+000 -1.#IND -1.#IND000000e+000
+inf inf +inf INF Infinity 1.#INF 1.#INF000000e+000
+-inf -inf -Infinity -1.#INF -1.#INF000000e+000
+7e+00 7 +7.0 0.7e1
+EOF
+
+rm -f $B.rrd $B-r.rrd $B.xml $B-in.xml $B.out
+exit $(( FAILURES > 0 ))

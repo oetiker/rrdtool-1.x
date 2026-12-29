@@ -1,0 +1,27 @@
+#!/bin/bash
+
+# In remote mode the answer to a failed command is one line that starts with
+# "ERROR: ". On Windows the message for a file that cannot be opened ended
+# with a line break of its own, so the caller got an extra empty line and
+# took it for the answer to its next command.
+
+. $(dirname $0)/functions
+
+# this test reads local files: stop the daemon of the rrdcached-tcp/-unix
+# test style and bypass its rrdtool wrapper
+stop_cached
+unset RRDCACHED_ADDRESS RRDCACHED_STRIPPATH
+if [ "$RRDTOOL" = RRDTOOLCOMPAT ]; then
+	RRDTOOL=$TOP_BUILDDIR/src/rrdtool
+fi
+
+OUT=$BUILDDIR/$(basename $0).out
+trap 'RC=$?; rm -f "$OUT"; exit_checking_valgrind $RC' EXIT
+
+printf 'info no-such-file.rrd\nlast no-such-file.rrd\n' | $RRDTOOL - > "$OUT"
+report "remote mode"
+cat "$OUT"
+[ $(wc -l < "$OUT") = 2 ]
+report "two failed commands give two lines"
+[ $(grep -c "^ERROR: opening 'no-such-file.rrd': [A-Za-z]" "$OUT") = 2 ]
+report "each line is an error message with a reason"
