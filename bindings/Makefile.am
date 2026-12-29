@@ -23,7 +23,7 @@ EXTRA_DIST = perl-piped/MANIFEST perl-piped/README perl-piped/Makefile.PL perl-p
              python/tests/__init__.py python/tests/test_connect_error.py \
              python/tests/test_fetch_cb.py python/tests/test_lastupdate.py \
              python/tests/test_uninstall.py \
-             python/uninstall.py perl-uninstall.mk perl-uninstall.pl
+             python/uninstall.py perl-uninstall.mk perl-uninstall.pl ruby-uninstall.mk
 
 
 # add the following to the all target
@@ -38,7 +38,7 @@ install-data-local:
 	$(AM_V_GEN)if test -n "$(COMP_RUBY)" && test -f ${builddir}/ruby/Makefile; then \
 	  test -z "$(RUBY_INSTALL_DIR)" || $(MKDIR_P) "$(DESTDIR)$(RUBY_INSTALL_DIR)"; \
 	  ( cd ${builddir}/ruby \
-	    && $(MAKE) EPREFIX=$(DESTDIR)$(exec_prefix) $(RUBY_MAKE_OPTIONS) install ) || exit 1; \
+	    && $(MAKE) EPREFIX=$(DESTDIR)$(exec_prefix) $(RUBY_MAKE_OPTIONS) install ) || $(RUBY_INSTALL_FAILED); \
 	fi
 	$(AM_V_GEN)if test -n "$(COMP_PYTHON)" && test -f ${builddir}/python/wheel.stamp; then \
 	  $(PYTHON) -m pip install --upgrade --no-index --no-deps \
@@ -62,8 +62,11 @@ uninstall-local:
 	  $(PYTHON) $(srcdir)/python/uninstall.py "$(DESTDIR)$(PYTHON_INSTALL_DIR)" \
 	    ${builddir}/python/dist/*.whl; \
 	fi
-	@test -z "$(COMP_RUBY)" || test -z "$(RUBY_INSTALL_DIR)" \
-	  || rm -f "$(DESTDIR)$(RUBY_INSTALL_DIR)/RRD.$(RUBY_DLEXT)"
+	@if test -n "$(COMP_RUBY)" && test -f ${builddir}/ruby/Makefile; then \
+	  $(MAKE) -C ${builddir}/ruby -f Makefile \
+	    -f $(abs_srcdir)/ruby-uninstall.mk \
+	    $(RUBY_MAKE_OPTIONS) rrdtool-uninstall || exit 1; \
+	fi
 
 # mkmf also uses DESTDIR for the interpreter it links against. Clear it
 # while building, even when make install triggers the build.

@@ -823,26 +823,26 @@ else
 	fi
 fi
 
-dnl mkmf installs into the interpreter's own sitearchdir unless told
-dnl otherwise; sitedir alone is not enough for current Ruby versions.
+dnl Without an option only sitedir is passed. Many Ruby builds (Debian's, for
+dnl one) ignore it and install into the interpreter's own sitearchdir; existing
+dnl setups rely on that place, so it stays the default. An install error is
+dnl only a warning there, as a user installing below $HOME cannot write to it.
+dnl --disable-ruby-site-install sets every directory and so stays below $prefix.
 dnl $(DESTDIR) is expanded by make at install time, as in mkmf's defaults.
+rd_ruby_default_options='sitedir=$(DESTDIR)'"$langpref"'/lib/ruby'
 rd_ruby_prefix_options='sitedir=$(DESTDIR)'"$langpref"'/lib/ruby sitelibdir=$(DESTDIR)'"$langpref"'/lib/ruby sitearchdir=$(DESTDIR)'"$langpref"'/lib/ruby'
 
 dnl pass additional ruby options when generating Makefile from Makefile.PL
 AC_ARG_ENABLE(ruby-site-install,
-AS_HELP_STRING([--enable-ruby-site-install],[by default the rrdtool ruby modules are installed together with rrdtool in $prefix/lib/ruby. You have to add $prefix/lib/ruby/$ruby_version/$sitearch to your $: variable for ruby to find the RRD.so file.]),
-[AS_IF([test "x$enableval" = xyes], [RUBY_MAKE_OPTIONS=; RUBY_INSTALL_DIR=],
+AS_HELP_STRING([--enable-ruby-site-install],[install the rrdtool ruby module wherever your ruby setup thinks it is best. With --disable-ruby-site-install it goes to $prefix/lib/ruby, which you have to add to your $: variable for ruby to find the RRD.so file. Without either option the place depends on your ruby: most use their own site directory, some a directory below $prefix/lib/ruby.]),
+[RUBY_INSTALL_FAILED='exit 1'
+ AS_IF([test "x$enableval" = xyes], [RUBY_MAKE_OPTIONS=; RUBY_INSTALL_DIR=],
        [RUBY_MAKE_OPTIONS="$rd_ruby_prefix_options"; RUBY_INSTALL_DIR="$langpref/lib/ruby"])],
-[RUBY_MAKE_OPTIONS="$rd_ruby_prefix_options"; RUBY_INSTALL_DIR="$langpref/lib/ruby"])
+[RUBY_MAKE_OPTIONS="$rd_ruby_default_options"; RUBY_INSTALL_DIR=
+ RUBY_INSTALL_FAILED='echo "WARNING: the Ruby module was not installed; configure with --disable-ruby-site-install to install it below the prefix" >&2'])
+AC_SUBST(RUBY_INSTALL_FAILED)
 dnl mkmf does not create an overridden sitearchdir; install-data-local does
 AC_SUBST(RUBY_INSTALL_DIR)
-RUBY_DLEXT=
-AS_IF([test -n "$COMP_RUBY"],
-      [RUBY_DLEXT=`$RUBY -rrbconfig -e 'print RbConfig::CONFIG.fetch("DLEXT")'`
-       dnl Use the same site directory as mkmf for uninstall.
-       AS_IF([test "x$enable_ruby_site_install" = xyes],
-             [RUBY_INSTALL_DIR=`$RUBY -rrbconfig -e 'print RbConfig::CONFIG.fetch("sitearchdir")'`])])
-AC_SUBST(RUBY_DLEXT)
 
 
 AC_ARG_WITH(ruby-options,
@@ -1179,12 +1179,15 @@ AM_CONDITIONAL([MINGW_W64], [test "$build_mingw_w64" = "yes"])
 PKG_PROG_PKG_CONFIG
 AC_ARG_WITH([systemdsystemunitdir],
 	AS_HELP_STRING([--with-systemdsystemunitdir=DIR], [Directory for systemd service files]),
-	[], [with_systemdsystemunitdir=`test -n "$PKG_CONFIG" && $PKG_CONFIG --variable=systemdsystemunitdir systemd 2>/dev/null`])
+	[], [dnl relative to --prefix, as systemd.pc defines it, so a non-root
+	     dnl install under another prefix does not write to /usr/lib
+	     rd_unit_prefix=$prefix
+	     test "x$rd_unit_prefix" = xNONE && rd_unit_prefix=$ac_default_prefix
+	     with_systemdsystemunitdir=`test -n "$PKG_CONFIG" && $PKG_CONFIG --define-variable=prefix="$rd_unit_prefix" --variable=systemdsystemunitdir systemd 2>/dev/null`])
 dnl without pkg-config or systemd.pc there is no directory to install to
 test -z "$with_systemdsystemunitdir" && with_systemdsystemunitdir=no
 if test "x$with_systemdsystemunitdir" != xno; then
 	AC_SUBST([systemdsystemunitdir], [$with_systemdsystemunitdir])
-	AC_CONFIG_FILES([etc/rrdcached.socket etc/rrdcached.service])
 fi
 AM_CONDITIONAL(HAVE_SYSTEMD, [test "x$with_systemdsystemunitdir" != xno])
 

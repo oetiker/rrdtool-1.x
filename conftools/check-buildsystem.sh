@@ -58,7 +58,7 @@ do_distcheck () {
     step "make distcheck (with the bindings this tree was configured with)"
     make -s -j"$JOBS" >/dev/null
     make -j"$JOBS" distcheck \
-        DISTCHECK_CONFIGURE_FLAGS="--disable-lua --disable-tcl" >"$W/distcheck.out" 2>&1 \
+        DISTCHECK_CONFIGURE_FLAGS="--disable-lua --disable-tcl --disable-ruby-site-install" >"$W/distcheck.out" 2>&1 \
         || { tail -80 "$W/distcheck.out"; fail "make distcheck"; }
     grep 'archives ready' "$W/distcheck.out"
     # the tarball must not depend on how this tree was configured
@@ -128,7 +128,9 @@ do_install () {
         local rb ext
         ext=$(ruby -rrbconfig -e 'print RbConfig::CONFIG.fetch("DLEXT")')
         rb=$(find "$d" -name "RRD.$ext" | head -1)
-        case "$rb" in "$d$prefix"/*) ;; *) fail "RRD.$ext is outside the prefix: $rb";; esac
+        if grep -q '^RUBY_INSTALL_DIR = .' bindings/Makefile; then
+            case "$rb" in "$d$prefix"/*) ;; *) fail "RRD.$ext is outside the prefix: $rb";; esac
+        fi
         RUBYLIB=$(dirname "$rb") LD_LIBRARY_PATH=$libdir ruby -e 'require "RRD"' \
             || fail "installed ruby module does not load"
     fi

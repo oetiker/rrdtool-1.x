@@ -9,13 +9,15 @@
   shared `perllocal.pod`. Existing executables and unrelated symlinks named
   `rrdcreate` or `rrdinfo` are preserved. @somethingwithproof
 - `make install` fails when the Perl, Ruby or Python binding was built but
-  cannot be installed; it used to report success. The Ruby binding is
-  installed under `--prefix` (`$prefix/lib/ruby`, below `DESTDIR`) instead
-  of in the Ruby interpreter's own site directory; use
-  `--enable-ruby-site-install` for the old place. @somethingwithproof
+  cannot be installed; it used to report success. Without a
+  `--enable-ruby-site-install` or `--disable-ruby-site-install` option, a
+  Ruby binding that cannot be installed gives a warning.
+  @somethingwithproof
 - Packagers: `--disable-perl-site-install` and `--disable-ruby-site-install`
   used to select the site install, like their `--enable-` forms; they now
-  keep the default (below `--prefix`). `--enable-tcl-site` works, and
+  install below `--prefix`. The default places have not changed.
+  @somethingwithproof
+- `--enable-tcl-site` works, and
   `--localedir` and `--htmldir` are honoured (the HTML pages go to
   `--htmldir` when it is given, the text pages to `RRDTXTDIR`). The
   systemd units are installed only when rrdcached is built. Versioned
