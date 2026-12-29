@@ -69,8 +69,10 @@ int rrd_lastupdate_v(int argc, const char **argv,
     }
     filename = options.argv[options.optind];
 
-    rrdc_connect(opt_daemon);
-    if (rrdc_is_connected(opt_daemon)) {
+    if (rrdc_connect(opt_daemon) != 0) {
+        /* a daemon was named but cannot be reached: no local data */
+        status = -1;
+    } else if (rrdc_is_connected(opt_daemon)) {
         status = rrdc_lastupdate(filename,
                 ret_last_update, ret_ds_count, ret_ds_names, ret_last_ds);
         if (status != 0 && strstr(rrd_get_error(), "Unknown command") != NULL) {

@@ -1,0 +1,42 @@
+#!/bin/bash
+
+# The seasonal period of HWPREDICT and MHWPREDICT.  Create crashed on 0,
+# and cut the number to 16 bits: 65536 crashed too, 70000 became 4464.
+
+. $(dirname $0)/functions
+
+# the checks look at the file itself
+exit_if_cached_running 77 "SKIP: needs local files"
+
+# check every value, not just up to the first failure
+CONTINUE=yes
+
+B=$BUILDDIR/$(basename $0)
+
+create() {
+	rm -f $B.rrd
+	$RRDTOOL create $B.rrd --start 1300000000 --step 60 \
+		DS:a:GAUGE:120:0:U RRA:$1:80000:0.5:0.5:$2 > $B.out 2>&1
+}
+
+for cf in HWPREDICT MHWPREDICT; do
+	for period in 0 -1 abc; do
+		create $cf $period
+		[ $? != 0 ] && grep -q "Invalid seasonal period $period: must be at least 1" $B.out \
+			&& [ ! -e $B.rrd ]
+		report -s $? "$cf with seasonal period $period is refused ($(cat $B.out))"
+	done
+	create $cf 80001
+	[ $? != 0 ] && grep -q "Length of seasonal cycle exceeds" $B.out
+	report -s $? "$cf with a period above its rows is refused ($(cat $B.out))"
+	for period in 1 20 65536 70000; do
+		create $cf $period
+		# SEASONAL, DEVSEASONAL and FAILURES
+		ROWS=$($RRDTOOL info $B.rrd | sed -n 's/^rra\[[124]\]\.rows = //p' | sort -u)
+		[ "$ROWS" = $period ]
+		report -s $? "$cf with seasonal period $period makes RRAs of that length (got $ROWS)"
+	done
+done
+
+rm -f $B.rrd $B.out
+exit $(( FAILURES > 0 ))
