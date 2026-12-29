@@ -70,7 +70,7 @@ to the other B<rrdtool> documentation for functions and valid arguments.
     "LINE3:line#ff0000")
  puts
 
-If you use the B<--ruby-site-install> configure option you can drop the $:
+If you use the B<--enable-ruby-site-install> configure option you can drop the $:
 line since the RRDtool module will be found automatically.
 
 If RRDtool runs into trouble, it will throw an exception which you might
