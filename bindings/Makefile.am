@@ -22,7 +22,7 @@ EXTRA_DIST = perl-piped/MANIFEST perl-piped/README perl-piped/Makefile.PL perl-p
              python/COPYING python/README.md python/rrdtoolmodule.c python/setup.py \
              python/tests/__init__.py python/tests/test_connect_error.py \
              python/tests/test_fetch_cb.py python/tests/test_lastupdate.py \
-             python/tests/test_uninstall.py \
+             python/tests/test_uninstall.py python/tests/test_xport.py \
              python/uninstall.py perl-uninstall.mk perl-uninstall.pl ruby-uninstall.mk
 
 
