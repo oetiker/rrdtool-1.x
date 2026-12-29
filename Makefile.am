@@ -36,7 +36,8 @@ srcdir-check:
 # "make distcheck" installs into a temporary prefix, but the systemd unit
 # directory from pkg-config is absolute, so move it into that prefix.
 if HAVE_SYSTEMD
-AM_DISTCHECK_CONFIGURE_FLAGS = --with-systemdsystemunitdir=$$dc_install_base/$(systemdsystemunitdir)
+# without the Ruby option the module could go to the system's own directory
+AM_DISTCHECK_CONFIGURE_FLAGS = --disable-ruby-site-install --with-systemdsystemunitdir=$$dc_install_base/$(systemdsystemunitdir)
 endif
 
  # the following files are not mentioned in any other Makefile

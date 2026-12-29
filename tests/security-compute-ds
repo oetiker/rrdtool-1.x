@@ -2,6 +2,8 @@
 
 . "$(dirname "$0")/functions"
 
+require_restore
+
 # A COMPUTE DS keeps its RPN program where other types keep heartbeat,
 # min and max. tune must not switch a DS into or out of COMPUTE, and a
 # COMPUTE program read from a file must be checked before info, dump or

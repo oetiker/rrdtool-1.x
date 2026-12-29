@@ -5,6 +5,8 @@
 
 . "$(dirname "$0")/functions"
 
+require_restore
+
 [ -n "$RRDCACHED_ADDRESS" ] && exit 77
 WORK=$(mktemp -d "$BUILDDIR/restore-unreadable.XXXXXX") || fail 1 mktemp
 trap 'rm -rf "$WORK"' EXIT

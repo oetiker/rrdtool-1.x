@@ -8,6 +8,8 @@
 
 . $(dirname $0)/functions
 
+require_restore
+
 NAME=$(basename $0)-test
 BUILD=$BUILDDIR/$NAME
 
