@@ -5,3 +5,11 @@ codecov:
 
 comment:
   after_n_builds: 2
+
+# The fuzz run uses random inputs and reaches slightly different lines each
+# time, so a small drop of the total does not say anything about a change.
+coverage:
+  status:
+    project:
+      default:
+        threshold: 0.5%
