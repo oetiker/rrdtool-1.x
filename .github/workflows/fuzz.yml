@@ -19,7 +19,7 @@ jobs:
         harness: [ rrd_open_fuzzer, rrd_restore_fuzzer ]
     steps:
     - name: Checkout repository
-      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install dependencies
       run: |
@@ -39,7 +39,7 @@ jobs:
 
     - name: Restore mutation corpus
       id: corpus
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: fuzz-state/${{ matrix.harness }}/corpus
         key: fuzz-v2-${{ runner.os }}-${{ runner.arch }}-${{ matrix.harness }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -75,7 +75,7 @@ jobs:
     # A crashing input in the corpus would fail every later run at its start.
     - name: Save mutation corpus
       if: ${{ success() && steps.fuzz.outcome == 'success' }}
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: fuzz-state/${{ matrix.harness }}/corpus
         key: ${{ steps.corpus.outputs.cache-primary-key }}
