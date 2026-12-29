@@ -13,7 +13,7 @@ require_restore
 NAME=$(basename $0)-test
 BUILD=$BUILDDIR/$NAME
 
-rm -f ${BUILD}a.rrd ${BUILD}r.rrd $RRDDIR/${NAME}a.xml
+rm -f $RRDDIR/${NAME}a.rrd $RRDDIR/${NAME}r.rrd $RRDDIR/${NAME}a.xml
 $RRDTOOL create ${BUILD}a.rrd --start 1300000000 --step 60 \
 	DS:a:GAUGE:120:0:U RRA:AVERAGE:0.5:1:100 \
 	RRA:HWPREDICT:100:0.5:0.5:20
