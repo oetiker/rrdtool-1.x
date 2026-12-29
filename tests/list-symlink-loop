@@ -8,6 +8,8 @@
 
 . $(dirname $0)/functions
 
+require_rrdcached
+
 if [ -n "$MSYSTEM" ]; then
 	echo "no symbolic links on Windows"
 	exit 77

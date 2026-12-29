@@ -6,6 +6,8 @@
 
 . $(dirname $0)/functions
 
+require_restore
+
 # the checks look at the file itself, which these runs keep elsewhere
 exit_if_cached_running 77 "SKIP: needs local files"
 

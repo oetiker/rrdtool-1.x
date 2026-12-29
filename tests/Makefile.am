@@ -1,4 +1,5 @@
 AM_CPPFLAGS = -I$(top_srcdir)/src -I$(top_builddir)/src
+AM_CFLAGS = $(RRD_CFLAGS)
 
 script_tests = modify1 modify2 modify3 modify4 modify5 \
 	tune1 tune2 tune-per-rra tune-value-parse number-special-values graph1 graph2 graphv-jsontime-cdef graph-missing-ds rpn1 \
@@ -94,8 +95,7 @@ client_header_standalone_SOURCES = test_client_header_standalone.c
 
 compat_cloexec_SOURCES = \
 	test_compat-cloexec.c \
-	${top_srcdir}/src/compat-cloexec.c \
-	${top_srcdir}/src/compat-cloexec.h
+	src-compat-cloexec.c
 
 rrd_open_security_SOURCES = \
 	test_rrd_open_security.c
@@ -154,7 +154,7 @@ if HAVE_STATIC_LIBRRD
 if BUILD_LIBRADOS
 script_tests += security-rados-bounds
 check_PROGRAMS += mock-rados-bounds
-mock_rados_bounds_SOURCES = test_rrd_rados_bounds.c ${top_srcdir}/src/rrd_open.c
+mock_rados_bounds_SOURCES = test_rrd_rados_bounds.c src-rrd_open.c
 mock_rados_bounds_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/mock-rados
 mock_rados_bounds_LDFLAGS = -static
 mock_rados_bounds_LDADD = ${top_builddir}/src/librrd.la
@@ -303,7 +303,12 @@ graph_security_LDFLAGS = -static
 graph_security_LDADD = ${top_builddir}/src/librrd.la
 
 script_tests += security-tune-failures-window security-dump-failures-window
+script_tests += create-with-source-5
 CLEANFILES += first-last-error.out
+# written by tests that master added after distcheck last passed
+CLEANFILES += tune-per-rra-*.out tune-value-parse-*.out number-special-values-*.out \
+	cached/tune-per-rra-*.out cached/tune-value-parse-*.out \
+	cached/number-special-values-*.out
 CLEANFILES += graph-incomplete-file.err cached/graph-incomplete-file.err
 CLEANFILES += cached/first-last-error.out
 
@@ -331,3 +336,7 @@ clean-local:
 	    rm -f "cached/$$f"; \
 	  done; \
 	fi
+
+# the rrdcached test styles make cached/ in a separate build directory
+distclean-local:
+	if test "$(srcdir)" != "."; then rm -rf cached; fi
