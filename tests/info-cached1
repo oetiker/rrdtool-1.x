@@ -5,7 +5,7 @@
 . $(dirname $0)/functions
 
 require_restore
-is_cached && exit 0
+exit_if_cached_running 77 "SKIP: this test starts its own daemon"
 
 BUILD=$BUILDDIR/info-cached1
 CACHED_BIN=$TOP_BUILDDIR/src/rrdcached

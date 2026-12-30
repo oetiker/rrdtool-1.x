@@ -24,11 +24,22 @@ $RRDTOOL update ${BUILD}.rrd \
     1300003000:100
 report "update"
 
-is_cached && exit 0
+exit_if_cached_running 77 "SKIP: xport checks use local files"
 
 # --- PR #1310: JSON output must be well-formed ---
-# Verify that --json produces output parseable by perl's JSON-like regex
-# heuristic: opening '{' and closing '}' with an "about" key present.
+check_json () {
+    python3 -c '
+import json, sys
+doc = json.load(sys.stdin, parse_constant=lambda token: sys.exit("invalid JSON number: " + token))
+if not doc["about"] or doc["meta"]["step"] != 300:
+    sys.exit("missing description or incorrect step")
+if doc["meta"]["legend"] != sys.argv[1:]:
+    sys.exit("unexpected legend: %r" % doc["meta"]["legend"])
+if not doc["data"] or any(len(row) != len(sys.argv) - 1 for row in doc["data"]):
+    sys.exit("missing rows or wrong column count")
+' "$@"
+}
+
 OUT=$($RRDTOOL xport --json \
     -s 1300000000 -e 1300003000 --step 300 \
     DEF:v=${BUILD}.rrd:val:AVERAGE \
@@ -37,8 +48,7 @@ RC=$?
 if [ $RC -ne 0 ] ; then
     fail $RC "xport --json exited non-zero"
 else
-    # Minimal structural check: starts with '{' and contains the "about" key.
-    echo "$OUT" | grep -q '"about"'
+    check_json val <<< "$OUT"
     report "xport json well-formed"
 fi
 
@@ -67,16 +77,6 @@ else
     fail $RC "xport with no XPORT statements crashed or gave unexpected rc"
 fi
 
-# --- JSON string values must not contain raw control chars (0x01-0x1f) ---
-# The escapeJSON function escapes control characters inside string values.
-# Extract quoted strings and check for unescaped control chars within them.
-CTRL=$(echo "$OUT" | perl -ne 'while (/"((?:[^"\\]|\\.)*)"/g) { print "$1\n" if $1 =~ /[\x00-\x08\x0b\x0c\x0e-\x1f]/ }')
-if [ -z "$CTRL" ] ; then
-    ok "xport json strings have no raw control characters"
-else
-    fail 1 "xport json strings contain raw control characters"
-fi
-
 # --- JSON with multiple DS names: legend array must be well-formed ---
 $RRDTOOL create ${BUILD}b.rrd \
     --start 1300000000 --step 300 \
@@ -98,8 +98,7 @@ RC=$?
 if [ $RC -ne 0 ] ; then
     fail $RC "xport --json multi-ds exited non-zero"
 else
-    # Check both legend names appear
-    echo "$OUT2" | grep -q '"alpha"' && echo "$OUT2" | grep -q '"beta"'
+    check_json alpha beta <<< "$OUT2"
     report "xport json multi-ds legends"
 fi
 
@@ -135,11 +134,13 @@ RC=$?
 if [ $RC -ne 0 ] ; then
     fail $RC "xport --json with PRINT exited non-zero"
 else
-    echo "$OUT_PRINT" | python3 -c '
+    python3 -c '
 import sys, json
-doc = json.load(sys.stdin)
-assert doc["meta"]["prints"][0]["print"].startswith("avg="), doc["meta"]
-assert doc["meta"]["gprints"][0]["gprint"].startswith("gavg="), doc["meta"]
-'
+doc = json.load(sys.stdin, parse_constant=lambda token: sys.exit("invalid JSON number: " + token))
+if not doc["meta"]["prints"][0]["print"].startswith("avg="):
+    sys.exit("missing PRINT value")
+if not doc["meta"]["gprints"][0]["gprint"].startswith("gavg="):
+    sys.exit("missing GPRINT value")
+' <<< "$OUT_PRINT"
     report "xport json with PRINT and GPRINT is valid JSON"
 fi
