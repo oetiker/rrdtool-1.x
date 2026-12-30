@@ -71,14 +71,21 @@ if (($Config{'osname'} eq 'MSWin32' && $ENV{'OSTYPE'} eq '')) {
 	);
 } else {
 	# standalone build: use pkg-config to find system-installed librrd
-	my $cflags = `pkg-config --cflags librrd 2>/dev/null`;
-	my $libs   = `pkg-config --libs librrd 2>/dev/null`;
-	chomp($cflags, $libs);
-
-	unless ($cflags || $libs) {
-		die "pkg-config could not find librrd. Is rrdtool installed?\n"
-		  . "Try: brew install rrdtool (macOS) or apt install librrd-dev (Debian/Ubuntu)\n";
-	}
+	my $pkg_config = $ENV{PKG_CONFIG} || 'pkg-config';
+	my $flags = sub {
+		my ($option) = @_;
+		open my $pc, '-|', $pkg_config, $option, 'librrd'
+			or die "Cannot run $pkg_config: $!\n";
+		my $line = <$pc>;
+		close $pc or die "$pkg_config $option librrd failed\n";
+		# System include directories can give an empty --cflags result.
+		return '' unless defined $line;
+		chomp $line;
+		return $line;
+	};
+	my $cflags = $flags->('--cflags');
+	my $libs   = $flags->('--libs');
+	die "$pkg_config returned no libraries for librrd\n" unless length $libs;
 
 	WriteMakefile(
 		'NAME'         => 'RRDs',

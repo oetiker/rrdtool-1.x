@@ -191,19 +191,42 @@ do_options () {
     echo "options: ok"
 }
 
-do_perl_standalone () {
+do_perl_standalone () (
     step "Perl RRDs built standalone against an installed librrd"
     build "$W/inst-b" --prefix="$W/inst" $NOBIND --disable-docs
     (cd "$W/inst-b" && make -s install >/dev/null)
-    rm -rf "$W/ps"; cp -r "$TOP/bindings/perl-shared" "$W/ps"
-    (cd "$W/ps" && rm -f Makefile && PKG_CONFIG_PATH="$W/inst/lib/pkgconfig" perl Makefile.PL >/dev/null \
-        && make >make.out 2>&1) || { cat "$W/ps/make.out"; fail "standalone perl build"; }
+    # Use the tarball sources so in-tree objects cannot mask missing installed headers.
+    cp -r "$SRC/bindings/perl-shared" "$W/ps"
+    cat >"$W/target-pkg-config" <<'EOF'
+#!/bin/sh
+[ "$1" != "$FAIL_QUERY" ] || exit 1
+exec pkg-config "$@"
+EOF
+    chmod +x "$W/target-pkg-config"
+    export PKG_CONFIG_PATH="$W/inst/lib/pkgconfig"
+    for query in --cflags --libs; do
+        if (cd "$W/ps" && FAIL_QUERY=$query PKG_CONFIG="$W/target-pkg-config" perl Makefile.PL >configure.out 2>&1); then
+            fail "standalone Perl accepted a failed $query query"
+        fi
+    done
+    (cd "$W/ps" && PKG_CONFIG="$W/target-pkg-config" perl Makefile.PL >make.out 2>&1 \
+        && make >>make.out 2>&1) || { cat "$W/ps/make.out"; fail "standalone perl build"; }
     (cd "$W/ps" && LD_LIBRARY_PATH="$W/inst/lib" perl -Mblib -MRRDs -e '
         RRDs::create("x.rrd", "DS:a:GAUGE:600:U:U", "RRA:AVERAGE:0.5:1:5");
         die RRDs::error() if RRDs::error(); -s "x.rrd" or die "no file\n"') \
         || fail "standalone RRDs does not work"
     echo "standalone perl: ok"
-}
+
+    step "Ruby RRD built standalone against an installed librrd"
+    cp -r "$SRC/bindings/ruby" "$W/rs"
+    (cd "$W/rs" && ruby extconf.rb >make.out 2>&1 && make >>make.out 2>&1) \
+        || { cat "$W/rs/make.out"; fail "standalone ruby build"; }
+    (cd "$W/rs" && LD_LIBRARY_PATH="$W/inst/lib" ruby -r./RRD -e '
+        RRD.create("x.rrd", "DS:a:GAUGE:600:U:U", "RRA:AVERAGE:0.5:1:5")
+        abort "no file" unless File.size?("x.rrd")') \
+        || fail "standalone RRD does not work"
+    echo "standalone ruby: ok"
+)
 
 do_flags () {
     step "PKG_CONFIG, CFLAGS order, Perl option quoting"
@@ -231,16 +254,18 @@ EOF
 do_lua () {
     step "a versioned Lua interpreter and its pkg-config flags"
     local lua= binary
-    for binary in lua5.4 lua5.3 lua5.2 lua5.1; do
+    for binary in lua5.5 lua5.4 lua5.3 lua5.2 lua5.1; do
         lua=$(command -v "$binary" || true)
         [ -z "$lua" ] || break
     done
     [ -n "$lua" ] || { echo "no versioned Lua interpreter; skipped"; return; }
     build "$W/lua" --disable-perl --disable-python --disable-ruby \
-        --disable-tcl --disable-docs LUA="$lua"
-    (cd "$W/lua/bindings/lua" && \
-        LUA_CPATH="$W/lua/bindings/lua/.libs/?.so;;" \
-        LD_LIBRARY_PATH="$W/lua/src/.libs" make -s test >test.out 2>&1) \
+        --disable-tcl --disable-docs --prefix="$W/lua-prefix" LUA="$lua"
+    # Test this build, even if another RRDtool is installed on the host.
+    (cd "$W/lua/bindings/lua" && make -s test.lua && \
+        RRD_TEST_CPATH="$W/lua/bindings/lua/.libs/?.so" \
+        LD_LIBRARY_PATH="$W/lua/src/.libs" DYLD_LIBRARY_PATH="$W/lua/src/.libs" \
+        "$lua" -e 'package.path=""; package.cpath=os.getenv("RRD_TEST_CPATH")' test.lua >test.out 2>&1) \
         || { cat "$W/lua/bindings/lua/test.out"; fail "Lua binding test"; }
     echo "versioned Lua: ok"
 }
