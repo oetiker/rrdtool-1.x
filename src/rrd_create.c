@@ -1408,6 +1408,40 @@ int rrd_check_new_header(
     return 0;
 }
 
+/* Keep pending cache updates off both sides of a replacement. As before,
+ * FORGET is best effort: a file need not be in the cache. */
+static void forget_cached_rrd(
+    const char *filename)
+{
+    if (rrdc_is_any_connected()) {
+        rrdc_forget(filename);
+        rrd_clear_error();
+    }
+}
+
+static int replace_rrd(
+    const char *temporary,
+    const char *filename)
+{
+    forget_cached_rrd(filename);
+#ifdef _WIN32
+    /* Windows rename cannot replace an existing file. rrd_open uses
+     * FILE_SHARE_DELETE so that ReplaceFileA can replace an open RRD. */
+    if (_access_s(filename, 0) == 0) {
+        if (!ReplaceFileA(filename, temporary, NULL, 0, NULL, NULL)) {
+            rrd_set_error("Cannot replace %s!", filename);
+            return -1;
+        }
+    } else
+#endif
+    if (rename(temporary, filename) != 0) {
+        rrd_set_error("Cannot rename temporary file to final file!");
+        return -1;
+    }
+    forget_cached_rrd(filename);
+    return 0;
+}
+
 int write_rrd(
     const char *outfilename,
     rrd_t *out)
@@ -1487,45 +1521,8 @@ int write_rrd(
                 goto done;
             }
 
-            // before we rename the file to the target file: forget all cached changes....
-            if (rrdc_is_any_connected()) {
-                // is it a good idea to just ignore the error ????
-                rrdc_forget(outfilename);
-                rrd_clear_error();
-            }
-
-#ifdef _WIN32
-/* In Windows, renaming to an existing file is not allowed. Even, if the file
- * is deleted before, using _unlink() here. Furthermore the FILE_SHARE_DELETE
- * flag is required, which is used in CreateFileA in rrd_open.c
- * Check first, if the file exists. Use ReplaceFileA if the file exists.
- * Otherwise rename as usual */
-            if (_access_s(outfilename, 0) == 0) {
-                if (ReplaceFileA(outfilename, tmpfilename, NULL, 0, 0, 0) ==
-                    0) {
-                    rrd_set_error("Cannot replace %s!", outfilename);
-                    goto done;
-                }
-            } else {
-                if (rename(tmpfilename, outfilename) != 0) {
-                    rrd_set_error
-                        ("Cannot rename temporary file to final file!");
-                    goto done;
-                }
-            }
-#else
-            if (rename(tmpfilename, outfilename) != 0) {
-                rrd_set_error("Cannot rename temporary file to final file!");
+            if (replace_rrd(tmpfilename, outfilename) != 0)
                 goto done;
-            }
-#endif
-
-            // after the rename: forget the file again, just to be sure...
-            if (rrdc_is_any_connected()) {
-                // is it a good idea to just ignore the error ????
-                rrdc_forget(outfilename);
-                rrd_clear_error();
-            }
         } else {
             /* in case of any problems during write: just remove the
                temporary file! */
