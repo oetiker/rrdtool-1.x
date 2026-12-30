@@ -1,0 +1,41 @@
+name: "Build and install RRDtool on Linux"
+description: >
+  Install the build dependencies, then bootstrap, configure, make and install
+  RRDtool under /opt/rrdtool-master and smoke-test the result. Shared by the
+  full build and the coverage build so their dependency list and build recipe
+  stay in one place.
+
+inputs:
+  extra-apt:
+    description: "Extra apt packages beyond the shared list (e.g. gcovr)."
+    required: false
+    default: ""
+  configure-env:
+    description: >
+      Extra arguments appended to ./configure, typically variable assignments
+      such as CFLAGS='...' LIBS=-lgcov.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y autopoint build-essential libdbi-dev \
+          libtool-bin tcl-dev lua5.1 liblua5.1-0-dev valgrind dc \
+          python3-pip python3-setuptools libpango1.0-dev ghostscript gettext \
+          ${{ inputs.extra-apt }}
+        sudo pip install cpp-coveralls
+
+    - name: Build
+      shell: bash
+      run: |
+        ./bootstrap
+        ./configure --prefix=/opt/rrdtool-master ${{ inputs.configure-env }}
+        make
+        sudo make install
+        /opt/rrdtool-master/bin/rrdtool
+        /opt/rrdtool-master/share/rrdtool/examples/4charts.pl
