@@ -73,6 +73,7 @@ noinst_HEADERS = \
 	gettext.h \
 	mutex.h \
 	compat-cloexec.h \
+	rrd_checked_size.h \
 	rrd_strtod.h \
 	rrd_snprintf.h \
 	rrd_parsetime.h \
