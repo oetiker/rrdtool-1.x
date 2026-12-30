@@ -48,5 +48,35 @@ inf inf +inf INF Infinity 1.#INF 1.#INF000000e+000
 7e+00 7 +7.0 0.7e1
 EOF
 
-rm -f $B.rrd $B-r.rrd $B.xml $B-in.xml $B.out
+# Lowering the maximum leaves an old sample outside the new range.
+# In remote mode only the first restore may discard it or overwrite a file.
+$RRDTOOL update "$B.rrd" 1300000060:7 1300000120:7 || fail $? update
+$RRDTOOL tune "$B.rrd" --maximum a:5 || fail $? tune
+$RRDTOOL dump "$B.rrd" > "$B-in.xml" || fail $? dump
+grep -q '<row><v>7' "$B-in.xml"
+report "the dump contains the old sample"
+cp "$B.rrd" "$B-checked.rrd" || fail $? copy
+rm -f "$B-r.rrd"
+
+name=$(basename "$B")
+(cd "$BUILDDIR" && $RRDTOOL -) > "$B.out" << EOF
+restore -f -r $name-in.xml $name-checked.rrd
+restore $name-in.xml $name-r.rrd
+restore $name.xml $name.rrd
+EOF
+report "restore in remote mode"
+sed -n 1p "$B.out" | grep -q '^OK' &&
+	sed -n 2p "$B.out" | grep -q '^OK' &&
+	sed -n 3p "$B.out" | grep -q '^ERROR: '
+report -s $? "only the first restore can overwrite a file ($(cat "$B.out"))"
+
+$RRDTOOL dump "$B-checked.rrd" > "$B.out" &&
+	[ "$(grep -c '<row><v>NaN</v></row>' "$B.out")" = 3 ]
+report "restore -r discards the out-of-range sample"
+$RRDTOOL dump "$B-r.rrd" > "$B.out" && cmp "$B-in.xml" "$B.out"
+report "the next restore keeps the out-of-range sample"
+$RRDTOOL dump "$B.rrd" > "$B.out" && cmp "$B-in.xml" "$B.out"
+report "restore without -f leaves the existing RRD unchanged"
+
+rm -f $B.rrd $B-r.rrd $B-checked.rrd $B.xml $B-in.xml $B.out
 exit $(( FAILURES > 0 ))

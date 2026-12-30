@@ -13,7 +13,6 @@
 #include "rrd_checked_size.h"
 
 #include "rrd_rpncalc.h"
-#include "rrd_restore.h"
 #include "unused.h"
 #include "rrd_strtod.h"
 #include "rrd_create.h"
@@ -33,8 +32,10 @@
 
 #define ARRAY_LENGTH(a) (sizeof (a) / sizeof ((a)[0]))
 
-static int opt_range_check = 0;
-static int opt_force_overwrite = 0;
+typedef struct {
+    int       range_check;
+    rrd_output_mode_t output_mode;
+} restore_options_t;
 
 /*
  * Helpers
@@ -383,15 +384,12 @@ static int get_xml_double(
 } /* get_xml_double */
 
 
-static int value_check_range(
+static void value_check_range(
     rrd_value_t *rrd_value,
     const ds_def_t *ds_def)
 {
     double    min;
     double    max;
-
-    if (opt_range_check == 0)
-        return (0);
 
     min = ds_def->par[DS_min_val].u_val;
     max = ds_def->par[DS_max_val].u_val;
@@ -399,9 +397,7 @@ static int value_check_range(
     if (((!isnan(min)) && (*rrd_value < min))
         || ((!isnan(max)) && (*rrd_value > max)))
         *rrd_value = DNAN;
-
-    return (0);
-} /* int value_check_range */
+} /* value_check_range */
 
 /*
  * Parse the <database> block within an RRA definition
@@ -410,7 +406,8 @@ static int value_check_range(
 static int parse_tag_rra_database_row(
     xmlTextReaderPtr reader,
     rrd_t *rrd,
-    rrd_value_t *rrd_value)
+    rrd_value_t *rrd_value,
+    const restore_options_t *opts)
 {
     unsigned int values_count = 0;
     int       status;
@@ -419,11 +416,11 @@ static int parse_tag_rra_database_row(
     for (values_count = 0;values_count <  rrd->stat_head->ds_cnt;values_count++){
         if (expect_element(reader,"v") == 0){
             status = get_xml_double(reader,rrd_value + values_count);
-            if (status == 0)
+            if (status != 0)
+                break;
+            if (opts->range_check)
                 value_check_range(rrd_value + values_count,
                                   rrd->ds_def + values_count);
-            else
-                break;            
         } else
             return -1;
         if (expect_element(reader,"/v") == -1){
@@ -435,7 +432,8 @@ static int parse_tag_rra_database_row(
 
 static int parse_tag_rra_database(
     xmlTextReaderPtr reader,
-    rrd_t *rrd )
+    rrd_t *rrd,
+    const restore_options_t *opts)
 {
     rra_def_t *cur_rra_def;
     rra_ptr_t *cur_rra_ptr;
@@ -496,8 +494,8 @@ static int parse_tag_rra_database(
             total_row_cnt++;
             cur_rra_def->row_cnt++;
 
-            status =
-                parse_tag_rra_database_row(reader, rrd, cur_rrd_value);
+            status = parse_tag_rra_database_row(reader, rrd, cur_rrd_value,
+                                                opts);
             if (status == 0)
                 status =  expect_element(reader,"/row");
         } /* if (xmlStrcasecmp(element,"row")) */
@@ -903,7 +901,8 @@ static int parse_tag_rra_cf(
 
 static int parse_tag_rra(
     xmlTextReaderPtr reader,
-    rrd_t *rrd)
+    rrd_t *rrd,
+    const restore_options_t *opts)
 {
     int       status;
     int       saw_database = 0;
@@ -1008,7 +1007,7 @@ static int parse_tag_rra(
                 return -1;
             }
             saw_database = 1;
-            status = parse_tag_rra_database(reader, rrd);
+            status = parse_tag_rra_database(reader, rrd, opts);
             if (status == 0)
                 continue;
             else
@@ -1234,7 +1233,8 @@ static int parse_tag_ds(
  */
 static int parse_tag_rrd(
     xmlTextReaderPtr reader,
-    rrd_t *rrd)
+    rrd_t *rrd,
+    const restore_options_t *opts)
 {
     int       status;
     xmlChar *element;
@@ -1262,7 +1262,7 @@ static int parse_tag_rrd(
         }        
         else if (xmlStrcasecmp(element, (const xmlChar *) "rra") == 0){            
             xmlFree(element);
-            status = parse_tag_rra(reader, rrd);
+            status = parse_tag_rra(reader, rrd, opts);
             if (status == 0)
                 continue;
             else
@@ -1360,7 +1360,8 @@ static void ignoringErrorFunc(
 }
 
 static rrd_t *parse_file(
-    const char *filename)
+    const char *filename,
+    const restore_options_t *opts)
 {
     xmlTextReaderPtr reader;
     int       status;
@@ -1438,7 +1439,7 @@ static rrd_t *parse_file(
     }
     memset(rrd->live_head, '\0', sizeof(live_head_t));
 
-    status = parse_tag_rrd(reader, rrd);
+    status = parse_tag_rrd(reader, rrd, opts);
 
     xmlFreeTextReader(reader);
 
@@ -1465,14 +1466,6 @@ static rrd_t *parse_file(
     return (rrd);
 }                       /* rrd_t *parse_file */
 
-int write_file(
-    const char *file_name,
-    rrd_t *rrd)
-{
-    return rrd_write_output(file_name, rrd, opt_force_overwrite ?
-                            RRD_RESTORE_FORCE : RRD_RESTORE_NEW);
-}
-
 int rrd_restore(
     int argc,
     const char **argv)
@@ -1483,7 +1476,8 @@ int rrd_restore(
         {0},
     };
     struct    optparse options;
-    int       opt;
+    restore_options_t opts = { 0, RRD_RESTORE_NEW };
+    int       opt, status;
     rrd_t    *rrd;
 
     rrd_clear_error();
@@ -1491,11 +1485,11 @@ int rrd_restore(
     while ((opt = optparse_long(&options, longopts, NULL)) != -1) {
         switch (opt) {
         case 'r':
-            opt_range_check = 1;
+            opts.range_check = 1;
             break;
 
         case 'f':
-            opt_force_overwrite = 1;
+            opts.output_mode = RRD_RESTORE_FORCE;
             break;
 
         case '?':
@@ -1511,19 +1505,15 @@ int rrd_restore(
         return -1;
     }
 
-    rrd = parse_file(options.argv[options.optind]);
+    rrd = parse_file(options.argv[options.optind], &opts);
 
     if (rrd == NULL)
         return (-1);
-    
-    if (write_file(options.argv[options.optind + 1], rrd) != 0) {
-        local_rrd_free(rrd);
-        return (-1);
-    }
+
+    status = rrd_write_output(options.argv[options.optind + 1], rrd,
+                              opts.output_mode);
     local_rrd_free(rrd);
-
-
-    return (0);
+    return status == 0 ? 0 : -1;
 }                       /* int rrd_restore */
 
 /* vim: set sw=2 sts=2 ts=8 et fdm=marker : */
