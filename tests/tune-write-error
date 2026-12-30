@@ -31,3 +31,65 @@ case "$MSG" in
 	report "a tune that cannot write names the reason"
 	;;
 esac
+
+# Creating or replacing an RRD must write a new file even with mmap.
+# Native Windows programs do not observe the MSYS file size limit.
+[ -n "$MSYSTEM" ] && exit 0
+
+WORK=$(mktemp -d "$BUILDDIR/tune-write-error.XXXXXX") || fail 1 mktemp
+trap 'rm -rf "$WORK"' EXIT
+
+$RRDTOOL create - --start 1300000000 --step 60 \
+    DS:a:GAUGE:120:0:U RRA:AVERAGE:0.5:1:10 > "$WORK/stdout.rrd" || fail $? stdout
+$RRDTOOL info "$WORK/stdout.rrd" | grep '^step = 60$'
+report "create on stdout writes a readable RRD"
+rm -f "$WORK/stdout.rrd"
+
+write_fails() {
+	local msg rc
+	# Capture both streams in the pipe, outside the file size limit.
+	msg=$( (trap '' XFSZ; ulimit -f 0; $RRDTOOL "$@") 2>&1)
+	rc=$?
+	[ "$rc" = 1 ] && echo "$msg" |
+		grep -Ei '^ERROR:.* (writ(e|ing)|flush(ing)?|file too large|file size limit)([ :.]|$)'
+	report -s $? "$1 reports a write error (rc=$rc)"
+}
+
+write_fails create "$WORK/new.rrd" --start 1300000000 --step 60 \
+	DS:a:GAUGE:120:0:U RRA:AVERAGE:0.5:1:10
+[ ! -e "$WORK/new.rrd" ]
+report "failed create leaves no file"
+
+cp "$B.rrd" "$WORK/source.rrd" || fail $? copy
+$RRDTOOL update "$WORK/source.rrd" 1300000060:42 || fail $? update
+cp "$B.rrd" "$WORK/old.rrd" || fail $? copy
+write_fails create "$WORK/old.rrd" \
+	--source "$WORK/source.rrd" --template "$WORK/source.rrd"
+cmp "$B.rrd" "$WORK/old.rrd"
+report "failed create with a source leaves the old file alone"
+
+write_fails tune "$WORK/old.rrd" DS:b:GAUGE:120:0:U
+cmp "$B.rrd" "$WORK/old.rrd"
+report "failed tune adding a data source leaves the old file alone"
+
+if (require_restore); then
+	$RRDTOOL dump "$WORK/source.rrd" > "$WORK/source.xml" || fail $? dump
+	write_fails restore -f "$WORK/source.xml" "$WORK/old.rrd"
+	cmp "$B.rrd" "$WORK/old.rrd"
+	report "restore -f preserves the old file when the first write fails"
+	# Force must keep writing through the same inode, including via a link.
+	if ln -s old.rrd "$WORK/link.rrd"; then
+		chmod 640 "$WORK/old.rrd" || fail $? chmod
+		$RRDTOOL restore -f "$WORK/source.xml" "$WORK/link.rrd" || fail $? restore
+		[ -L "$WORK/link.rrd" ] &&
+			perl -e 'exit !(((stat $ARGV[0])[2] & 0777) == 0640)' "$WORK/old.rrd" &&
+			[ "$($RRDTOOL last "$WORK/old.rrd")" = 1300000060 ]
+		report "restore -f writes through the link and retains permissions"
+		rm -f "$WORK/link.rrd"
+	fi
+	rm -f "$WORK/source.xml"
+fi
+
+rm -f "$WORK/old.rrd" "$WORK/source.rrd"
+rmdir "$WORK"
+report "failed writes leave no temporary files"

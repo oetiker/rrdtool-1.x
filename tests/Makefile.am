@@ -139,6 +139,13 @@ TESTS += numeric-limits
 numeric_limits_SOURCES = test_numeric_limits.c
 numeric_limits_LDFLAGS = -static
 numeric_limits_LDADD = ${top_builddir}/src/librrd.la
+if !MINGW_W64
+check_PROGRAMS += write-failures
+TESTS += write-failures
+write_failures_SOURCES = test_write_failures.c
+write_failures_LDFLAGS = -static
+write_failures_LDADD = ${top_builddir}/src/librrd.la
+endif
 endif
 
 tune_legacy_aberrant_SOURCES = \

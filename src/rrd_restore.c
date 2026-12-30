@@ -31,18 +31,6 @@
 #	include <unistd.h>     /* for off_t */
 #endif
 
-#include <fcntl.h>
-#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__CYGWIN32__)
-# include <io.h>
-# define open _open
-# define close _close
-#endif
-
-#ifdef HAVE_LIBRADOS
-#include "rrd_rados.h"
-#endif
-
-
 #define ARRAY_LENGTH(a) (sizeof (a) / sizeof ((a)[0]))
 
 static int opt_range_check = 0;
@@ -1481,60 +1469,8 @@ int write_file(
     const char *file_name,
     rrd_t *rrd)
 {
-    FILE     *fh;
-
-    if (rrd_check_new_header(file_name, rrd) != 0)
-        return (-1);
-
-#ifdef HAVE_LIBRADOS
-    if (strncmp("ceph//", file_name, 6) == 0) {
-      return rrd_rados_create(file_name + 6, rrd);
-    }
-#endif
-
-    if (strcmp("-", file_name) == 0)
-        fh = stdout;
-    else {
-        int       fd_flags = O_WRONLY | O_CREAT;
-        int       fd;
-
-#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__CYGWIN32__)
-        fd_flags |= O_BINARY;
-#endif
-
-        if (opt_force_overwrite == 0)
-            fd_flags |= O_EXCL;
-
-        fd = open(file_name, fd_flags, 0666);
-        if (fd == -1) {
-            rrd_set_error("creating '%s': %s", file_name,
-                          rrd_strerror(errno));
-            return (-1);
-        }
-
-        fh = fdopen(fd, "wb");
-        if (fh == NULL) {
-            rrd_set_error("fdopen failed: %s", rrd_strerror(errno));
-            close(fd);
-            return (-1);
-        }
-    }
-
-    int rc = write_fh(fh, rrd);
-
-    /* lets see if we had an error */
-    if (ferror(fh)) {
-        rrd_set_error("a file error occurred while creating '%s': %s", file_name,
-            rrd_strerror(errno));
-        fclose(fh);
-        if (strcmp("-", file_name) != 0)
-            unlink(file_name);
-        return (-1);
-    }
-
-    fclose(fh);
-    
-    return rc;
+    return rrd_write_output(file_name, rrd, opt_force_overwrite ?
+                            RRD_RESTORE_FORCE : RRD_RESTORE_NEW);
 }
 
 int rrd_restore(

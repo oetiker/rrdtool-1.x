@@ -58,7 +58,16 @@ report create-using-overwrite
 [ -s $FILE ]
 report overwritten-rrd-size-larger-than-0
 
-rm -f ${PREFIX}*.rrd ${PREFIX}*.xml
+rm -f ${PREFIX}*.rrd ${PREFIX}*.xml "$FILE"
+
+# The daemon relies on the library return value when rename fails.
+mkdir "$FILE" || fail $? mkdir
+$RRDTOOL create "${PREFIX}a1.rrd" --start "$ST" --step 60 \
+    DS:a:GAUGE:120:0:U RRA:AVERAGE:0.5:1:10 2>/dev/null
+rc=$?
+rmdir "$FILE" || fail $? rmdir
+[ "$rc" = 1 ]
+report "create fails when the destination is a directory"
 
 # Ordinary create replaces the directory entry and copies the referent's
 # mode. It must not write through a symlink or change the linked file.
