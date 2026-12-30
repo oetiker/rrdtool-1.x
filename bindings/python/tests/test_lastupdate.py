@@ -26,7 +26,8 @@ class TestLastupdate(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix='rrdtool-lastupdate-')
-        self.base = os.path.join(self.dir, 'base')
+        # rrdcached rejects a -b path through a symlink, such as /var on macOS.
+        self.base = os.path.join(os.path.realpath(self.dir), 'base')
         os.makedirs(os.path.join(self.base, 'sub'))
         self.rrd = os.path.join(self.base, 'sub', 'c.rrd')
         rrdtool.create(self.rrd, '--start', '1699999990', '--step', '10',
