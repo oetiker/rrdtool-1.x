@@ -1,0 +1,55 @@
+name: Build system and bindings
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+    paths:
+      - .github/workflows/build-system.yml
+      - '**/Makefile.am'
+      - bootstrap
+      - configure.ac
+      - m4/**
+      - conftools/**
+      - bindings/**
+      - src/librrd.pc.in
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-system:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and binding dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autopoint build-essential libtool-bin pkg-config \
+            libpango1.0-dev libxml2-dev gettext groff ghostscript dc \
+            python3-dev python3-setuptools python3-wheel python3-pip \
+            ruby-dev libperl-dev lua5.4 liblua5.4-dev
+
+      - name: Build with prefix-local bindings
+        run: |
+          ./bootstrap
+          ./configure --prefix="$RUNNER_TEMP/rrd" --disable-ruby-site-install --disable-lua --disable-tcl
+          make -j2
+
+      - name: Exercise Perl pipes and the built Ruby extension
+        run: |
+          make -C bindings/perl-piped test
+          cd bindings/ruby
+          LD_LIBRARY_PATH="$GITHUB_WORKSPACE/src/.libs" ruby -I. -r./RRD test.rb
+
+      - name: Check the tarball, installation and build options
+        run: |
+          command -v lua5.4
+          make -j2 dist
+          JOBS=2 bash conftools/check-buildsystem.sh install aliases options perl-standalone flags lua
