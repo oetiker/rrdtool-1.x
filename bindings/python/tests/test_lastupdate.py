@@ -13,7 +13,10 @@ def _rrdcached_binary():
     path = os.environ.get('RRDCACHED')
     if path:
         return path
-    return shutil.which('rrdcached')
+    # In an in-tree build the daemon under test need not be on PATH.
+    here = os.path.dirname(os.path.abspath(__file__))
+    built = os.path.abspath(os.path.join(here, '../../../src/rrdcached'))
+    return shutil.which(built) or shutil.which('rrdcached')
 
 
 class TestLastupdate(unittest.TestCase):
