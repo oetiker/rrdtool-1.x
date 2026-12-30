@@ -19,6 +19,15 @@ files from one computer architecture to another as well to
 manipulate the contents of an B<RRD> file in a somewhat more
 convenient manner.
 
+B<dump> writes numbers with a decimal point in every locale. It adds
+digits only when the usual ten decimal places in scientific notation
+would lose precision.
+
+The C<lastupdate> element still contains whole seconds. For a fractional
+update, B<dump> writes the microseconds in an XML comment immediately
+before that element. Older versions of B<restore> ignore the comment.
+Removing it also discards the fractional part of the timestamp.
+
 =over 8
 
 =item I<filename.rrd>

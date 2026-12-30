@@ -42,8 +42,42 @@ refuse "zero step" 's,<step>[0-9]*<,<step>0<,' 'pdp_step is zero'
 refuse "zero pdp_per_row" 's,<pdp_per_row>1<,<pdp_per_row>0<,' 'has zero row_cnt/pdp_cnt'
 refuse "unknown version" 's,<version>0003<,<version>0009<,' "can't handle RRD file version 0009"
 
+refuse "step suffix" 's,<step>60<,<step>60 seconds<,' 'invalid unsigned integer'
+refuse "negative step" 's,<step>60<,<step>-1<,' 'invalid unsigned integer'
+refuse "empty step" 's,<step>60<,<step><,' 'invalid unsigned integer'
+refuse "large step" 's,<step>60<,<step>18446744073709551616<,' 'invalid unsigned integer'
+refuse "nested timestamp" 's|<lastupdate>[0-9]*<|<lastupdate><seconds>123</seconds><|' 'expected a value'
+refuse "timestamp suffix" 's,<lastupdate>[0-9]*<,<lastupdate>123s<,' 'invalid lastupdate'
+refuse "large timestamp" 's,<lastupdate>[0-9]*<,<lastupdate>9223372036854775808<,' 'invalid lastupdate'
+refuse "microseconds" 's,<lastupdate>,<!--rrdtool:last_up_usec=9999999--><lastupdate>,' 'invalid lastupdate microseconds'
+refuse "overflow" 's,<v>NaN<,<v>1e9999<,' 'is not a number'
+refuse "underflow to zero" 's,<v>NaN<,<v>1e-9999<,' 'is not a number'
+refuse "extra number" 's,<v>NaN<,<v>4 5<,' 'is not a number'
+refuse "internal DTD" 's|<!DOCTYPE rrd .*|<!DOCTYPE rrd [<!ENTITY sample "7">]>|' 'internal DTD'
+
+# Old readers and line-oriented tools still need a whole-second element.
+$RRDTOOL update good.rrd 1000000005.5:7 || fail $? update
+$RRDTOOL dump good.rrd | grep -q '<lastupdate>1000000005</lastupdate>'
+report "a fractional update retains the integer lastupdate element"
+
+# Escaped character data is decoded once and emitted as XML again.
+sed 's|<last_ds>[^<]*</last_ds>|<last_ds>A\&amp;B\&lt;C\&gt;</last_ds>|' good.xml > escaped.xml
+$RRDTOOL restore - escaped.rrd < escaped.xml &&
+	$RRDTOOL dump escaped.rrd | cmp escaped.xml -
+report "restore from stdin preserves escaped text"
+
+$RRDTOOL restore missing.xml missing.rrd > bad.out 2>&1
+[ $? = 1 ] && [ ! -e missing.rrd ]
+report "a missing input does not create a file"
+
 # the numbers below do not fit a 32-bit long
 if [ -z "$MSYSTEM" ] && [ "$(getconf LONG_BIT)" = 64 ]; then
+	# Calendar formatting may fail long before a 64-bit time_t overflows.
+	sed 's|<lastupdate>[0-9]*<|<lastupdate>9223372036854775807<|' good.xml > late.xml
+	$RRDTOOL restore late.xml late.rrd &&
+		$RRDTOOL dump late.rrd | grep -q '<lastupdate>9223372036854775807</lastupdate>'
+	report "the timestamp survives even when localtime fails"
+
 	refuse "time span" 's,<pdp_per_row>1<,<pdp_per_row>4611686018427387904<,' \
 		'time span is too large'
 
