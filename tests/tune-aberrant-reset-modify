@@ -25,34 +25,38 @@ make_rrd() {
 	done
 }
 
-# number of rows of RRA type $2 whose first value (data source a) is known
-known_rows() {
-	$RRDTOOL dump $1 | awk -v cf="<cf>$2</cf>" '
-		/<cf>/ { s = index($0, cf) > 0 }
-		s && /<row>/ { sub(/.*<row><v>/, ""); sub(/<.*/, ""); print }' \
-		| grep -vc NaN
+# Each archive has 20 rows. A missing archive or a failed dump must
+# not look like a successful reset with zero known values.
+check_rows() {
+    (set -o pipefail
+    $RRDTOOL dump "$1" | awk -v cf="<cf>$2</cf>" -v want="$3" '
+        /<cf>/ { selected = index($0, cf) > 0 }
+        selected && /<row><v>/ {
+            sub(/.*<row><v>/, "")
+            sub(/<.*/, "")
+            rows++
+            if ($0 != "NaN") known++
+        }
+        END {
+            if (rows != 20 || known + 0 != want) {
+                print cf, "rows:", rows + 0, "known:", known + 0, "expected:", want
+                exit 1
+            }
+        }')
+    report "$1: $2 has $3 known rows"
 }
 
 make_rrd ${BUILD}-ds.rrd
-N=$(known_rows ${BUILD}-ds.rrd SEASONAL)
-[ "$N" = 20 ]
-report -s $? "SEASONAL has 20 known rows before the reset (got $N)"
+check_rows ${BUILD}-ds.rrd SEASONAL 20
+check_rows ${BUILD}-ds.rrd DEVSEASONAL 20
 
 $RRDTOOL tune ${BUILD}-ds.rrd --aberrant-reset a DS:b:GAUGE:120:0:U \
-	|| fail $? "tune --aberrant-reset a DS:b"
-N=$(known_rows ${BUILD}-ds.rrd SEASONAL)
-[ "$N" = 0 ]
-report -s $? "reset with DS: clears SEASONAL (known rows: $N)"
-N=$(known_rows ${BUILD}-ds.rrd DEVSEASONAL)
-[ "$N" = 0 ]
-report -s $? "reset with DS: clears DEVSEASONAL (known rows: $N)"
+    || fail $? "tune --aberrant-reset a DS:b"
+check_rows ${BUILD}-ds.rrd SEASONAL 0
+check_rows ${BUILD}-ds.rrd DEVSEASONAL 0
 
 make_rrd ${BUILD}-rra.rrd
 $RRDTOOL tune ${BUILD}-rra.rrd --aberrant-reset a RRA:MAX:0.5:1:10 \
-	|| fail $? "tune --aberrant-reset a RRA:MAX"
-N=$(known_rows ${BUILD}-rra.rrd SEASONAL)
-[ "$N" = 0 ]
-report -s $? "reset with RRA: clears SEASONAL (known rows: $N)"
-N=$(known_rows ${BUILD}-rra.rrd DEVSEASONAL)
-[ "$N" = 0 ]
-report -s $? "reset with RRA: clears DEVSEASONAL (known rows: $N)"
+    || fail $? "tune --aberrant-reset a RRA:MAX"
+check_rows ${BUILD}-rra.rrd SEASONAL 0
+check_rows ${BUILD}-rra.rrd DEVSEASONAL 0
