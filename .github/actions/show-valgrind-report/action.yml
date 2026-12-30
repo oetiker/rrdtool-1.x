@@ -1,0 +1,32 @@
+name: "Show Valgrind error reports"
+description: >
+  Print the Valgrind report blocks for every process that counted errors.
+  test-suite.log only carries the LEAK/ERROR SUMMARY; the reports themselves
+  are in tests/<test>-valgrind.log. Intended to run on failure.
+
+runs:
+  using: composite
+  steps:
+    - name: Show valgrind error reports
+      shell: bash
+      run: |
+        # First pass finds the PIDs that counted errors; the second pass
+        # prints their reports, minus the still-reachable and indirectly-lost
+        # records that do not count.
+        shopt -s nullglob
+        for log in tests/*-valgrind.log; do
+          grep -q 'ERROR SUMMARY: [1-9]' "$log" || continue
+          echo "::group::$log"
+          awk '
+            FNR == NR { if (/ERROR SUMMARY: [1-9]/) bad[$1] = 1; next }
+            !($1 in bad) { next }
+            /^==[0-9]+== Command:/ { print "-----"; print; next }
+            /^==[0-9]+== *$/ { if (blk) print ""; blk = 0; next }
+            /^==[0-9]+== ERROR SUMMARY:/ { print; print ""; next }
+            /^==[0-9]+== [^ ]/ {
+              blk = !/== (Memcheck,|Copyright|Using Valgrind|Parent PID|HEAP SUMMARY|LEAK SUMMARY|FILE DESCRIPTORS|All heap blocks|For lists of|For counts of|Rerun with|To see them|.* still reachable|.* indirectly lost)/
+            }
+            blk { print }
+          ' "$log" "$log"
+          echo "::endgroup::"
+        done
