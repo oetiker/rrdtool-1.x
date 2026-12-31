@@ -28,6 +28,7 @@ script_tests += cached-client-reconnect
 script_tests += unreachable-daemon
 script_tests += list-symlink-loop
 script_tests += list-special-files
+script_tests += create-long-limits
 script_tests += restore-number-words
 script_tests += restore-smoothing-window-v3
 script_tests += graph-missing-short

@@ -1059,23 +1059,38 @@ int rrd_create_r2(
     return rc;
 }
 
+/* Convert the len characters at str, a data source limit of any length.
+ * "U" means no limit. Returns 0, or -1 with the error set. */
+static int parse_ds_limit(
+    const char *str,
+    size_t len,
+    rrd_value_t *limit,
+    const char *error)
+{
+    char     *number;
+    int       ok;
+
+    if (len == 1 && str[0] == 'U') {
+        *limit = DNAN;
+        return 0;
+    }
+    number = g_strndup(str, len);
+    ok = rrd_strtodbl(number, NULL, limit, error) == 2;
+    g_free(number);
+    return ok ? 0 : -1;
+}
+
 static void parseGENERIC_DS(
     const char *def,
     ds_def_t *ds_def)
 {
-    char      minstr[DS_NAM_SIZE], maxstr[DS_NAM_SIZE];
     const char *parsetime_error = NULL;
 
-    /*
-       int temp;
-
-       temp = sscanf(def,"%lu:%18[^:]:%18[^:]", 
-       &(rrd -> ds_def[ds_idx].par[DS_mrhb_cnt].u_cnt),
-       minstr,maxstr);
-     */
+    /* heartbeat:min:max */
     do {
         char      numbuf[32];
-        size_t    heartbeat_len;
+        size_t    heartbeat_len, min_len, max_len;
+        const char *min, *max;
         char     *colonp;
 
         /* convert heartbeat as count or duration */
@@ -1097,19 +1112,19 @@ static void parseGENERIC_DS(
                                  &(ds_def->par[DS_mrhb_cnt].u_cnt))))
             break;
 
-        if (sscanf(1 + colonp, "%18[^:]:%18[^:]", minstr, maxstr) == 2) {
-            if (minstr[0] == 'U' && minstr[1] == 0)
-                ds_def->par[DS_min_val].u_val = DNAN;
-            else if (rrd_strtodbl
-                     (minstr, 0, &(ds_def->par[DS_min_val].u_val),
-                      "parsing min val") != 2)
-                return;
-
-            if (maxstr[0] == 'U' && maxstr[1] == 0)
-                ds_def->par[DS_max_val].u_val = DNAN;
-            else if (rrd_strtodbl
-                     (maxstr, 0, &(ds_def->par[DS_max_val].u_val),
-                      "parsing max val") != 2)
+        min = colonp + 1;
+        min_len = strcspn(min, ":");
+        max = min + min_len;
+        if (*max == ':')
+            max++;
+        max_len = strcspn(max, ":");
+        if (min_len > 0 && max_len > 0) {
+            if (parse_ds_limit(min, min_len,
+                               &(ds_def->par[DS_min_val].u_val),
+                               "parsing min val") != 0 ||
+                parse_ds_limit(max, max_len,
+                               &(ds_def->par[DS_max_val].u_val),
+                               "parsing max val") != 0)
                 return;
 
             if (ds_def->par[DS_min_val].u_val >=

@@ -1,0 +1,36 @@
+#!/bin/bash
+
+# The minimum and maximum of a data source were cut after 18 characters,
+# so a longer number was stored as a different, smaller limit.
+
+. $(dirname $0)/functions
+
+BUILD=$BUILDDIR/$(basename $0)
+
+# $1 minimum, $2 maximum, $3 and $4 what info has to show for them
+limits() {
+	rm -f "$BUILD.rrd"
+	$RRDTOOL create "$BUILD.rrd" --start 1300000000 --step 60 \
+		"DS:a:GAUGE:120:$1:$2" RRA:AVERAGE:0.5:1:4 || fail $? "create with $1:$2"
+	OUT=$($RRDTOOL info "$BUILD.rrd" | tr -d '\r')
+	echo "$OUT" | grep -qxF "ds[a].min = $3" &&
+		echo "$OUT" | grep -qxF "ds[a].max = $4"
+	report "limits $1 and $2"
+}
+
+limits 0 1234567890123456789012 0.0000000000e+00 1.2345678901e+21
+limits -1234567890123456789012 U -1.2345678901e+21 NaN
+limits 0 1.7976931348623e+100 0.0000000000e+00 1.7976931349e+100
+limits 0.00000000000000000012 5 1.2000000000e-19 5.0000000000e+00
+# text after the maximum was always ignored
+limits 1 5:extra 1.0000000000e+00 5.0000000000e+00
+
+for bad in : 1: :5 1 5:1 12345678901234567890x:U 0:12345678901234567890x; do
+	$RRDTOOL create "$BUILD-bad.rrd" --start 1300000000 --step 60 \
+		"DS:a:GAUGE:120:$bad" RRA:AVERAGE:0.5:1:4 2>/dev/null
+	[ $? -ne 0 ]
+	report "limits '$bad' are refused"
+done
+
+rm -f "$BUILD.rrd"
+exit $(( FAILURES > 0 ))
