@@ -43,6 +43,10 @@
 #define ENV_RRDCACHED_ADDRESS "RRDCACHED_ADDRESS"
 #define ENV_RRDCACHED_STRIPPATH "RRDCACHED_STRIPPATH"
 
+#ifdef  __cplusplus
+extern "C" {
+#endif
+
 struct rrd_client;
 typedef struct rrd_client rrd_client_t;
 
@@ -107,6 +111,25 @@ int rrd_client_fetch(rrd_client_t *client, const char *filename,
     const char *cf,
     time_t *ret_start, time_t *ret_end,
     unsigned long *ret_step,
+    unsigned long *ret_ds_num,
+    char ***ret_ds_names,
+    rrd_value_t **ret_data);
+
+/* Like rrd_client_fetch(), with two hints for the daemon:
+ *  - *ret_step is the wanted resolution in seconds (0: no preference), as
+ *    for rrd_fetch_r(); on return it holds the step of the data;
+ *  - req_ds_names lists the data sources wanted (req_ds_cnt 0 or a NULL
+ *    list: all of them).
+ * Both are hints: a daemon without support for them returns all data
+ * sources and/or the finest resolution, so callers must look up the data
+ * sources they need in *ret_ds_names and cope with a smaller step. The
+ * reply is read in binary (FETCHBIN) where the daemon offers it. */
+int rrd_client_fetch_r2(rrd_client_t *client, const char *filename,
+    const char *cf,
+    time_t *ret_start, time_t *ret_end,
+    unsigned long *ret_step,
+    unsigned long req_ds_cnt,
+    const char *const *req_ds_names,
     unsigned long *ret_ds_num,
     char ***ret_ds_names,
     rrd_value_t **ret_data);
@@ -179,8 +202,22 @@ int rrdc_fetch (const char *filename,
     char ***ret_ds_names,
     rrd_value_t **ret_data);
 
+int rrdc_fetch_r2 (const char *filename,
+    const char *cf,
+    time_t *ret_start, time_t *ret_end,
+    unsigned long *ret_step,
+    unsigned long req_ds_cnt,
+    const char *const *req_ds_names,
+    unsigned long *ret_ds_num,
+    char ***ret_ds_names,
+    rrd_value_t **ret_data);
+
 int rrdc_stats_get (rrdc_stats_t **ret_stats);
 void rrdc_stats_free (rrdc_stats_t *ret_stats);
+
+#ifdef  __cplusplus
+}
+#endif
 
 #endif /* __RRD_CLIENT_H */
 /*

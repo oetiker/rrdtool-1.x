@@ -13,7 +13,10 @@ def _rrdcached_binary():
     path = os.environ.get('RRDCACHED')
     if path:
         return path
-    return shutil.which('rrdcached')
+    # In an in-tree build the daemon under test need not be on PATH.
+    here = os.path.dirname(os.path.abspath(__file__))
+    built = os.path.abspath(os.path.join(here, '../../../src/rrdcached'))
+    return shutil.which(built) or shutil.which('rrdcached')
 
 
 class TestLastupdate(unittest.TestCase):
@@ -23,7 +26,8 @@ class TestLastupdate(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix='rrdtool-lastupdate-')
-        self.base = os.path.join(self.dir, 'base')
+        # rrdcached rejects a -b path through a symlink, such as /var on macOS.
+        self.base = os.path.join(os.path.realpath(self.dir), 'base')
         os.makedirs(os.path.join(self.base, 'sub'))
         self.rrd = os.path.join(self.base, 'sub', 'c.rrd')
         rrdtool.create(self.rrd, '--start', '1699999990', '--step', '10',

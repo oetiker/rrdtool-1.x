@@ -2,6 +2,7 @@
 
 . $(dirname $0)/functions
 
+require_restore
 BASE=$BASEDIR/$(basename $0)-test
 BUILD=$BUILDDIR/$(basename $0)-test
 STORE=$RRDDIR/$(basename $0)-test
@@ -13,7 +14,7 @@ report create1
 V=10
 N=0
 CNT=25
-for A in $(seq $ST 60 $(($ST + 60*($CNT - 1))) ) ; do
+for A in $(seq -f %.0f $ST 60 $(($ST + 60*($CNT - 1))) ) ; do
 	V=$(($V + 20))
 	N=$(($N + 1))
 	ST=$A

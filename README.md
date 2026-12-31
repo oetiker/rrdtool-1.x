@@ -76,6 +76,9 @@ branch unless you are creating bugfixes. No new features should go into the
 If you contribute new features, make sure to also update the documentation
 pod files.
 
+Describe your change in a new file in `CHANGES.d/`, not in `CHANGES`. See
+[CHANGES.d/README.md](CHANGES.d/README.md).
+
 The latest released Version:
 -------------------
 Is always available from https://oss.oetiker.ch/rrdtool/

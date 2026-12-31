@@ -6,6 +6,8 @@
 
 #include "mutex.h"
 #include <stdlib.h>
+#include <stdint.h>
+#include <fcntl.h>
 #include <time.h>
 #include <locale.h>
 #include <math.h>
@@ -28,6 +30,7 @@
 #include "rrd_client.h"
 #include "rrd_config.h"
 #include "rrd_create.h"
+#include "rrd_checked_size.h"
 #include "rrd_update.h"
 
 #include "rrd_is_thread_safe.h"
@@ -38,6 +41,7 @@
 
 #ifdef _WIN32
 # include <process.h>
+# include <io.h>
 #endif
 
 #ifdef HAVE_LIBRADOS
@@ -219,7 +223,11 @@ int rrd_create(
         }
         sources_array[n] = NULL;
     }
-    rrdc_connect(opt_daemon);
+    /* a daemon was named but cannot be reached: do not create a local file */
+    if (rrdc_connect(opt_daemon) != 0) {
+        rc = -1;
+        goto done;
+    }
     if (rrdc_is_connected(opt_daemon)) {
         rc = rrdc_create_r2(options.argv[options.optind],
                             pdp_step, last_up, opt_no_overwrite,
@@ -386,7 +394,7 @@ int parseDS(
         break;
     case DST_CDEF:
         strncpy(ds_def->dst, dst_tmp, DST_SIZE - 1);
-        parseCDEF_DS(dst_args, ds_def, key_hash, lookup);
+        parseCDEF_DS(dst_args, ds_def, 0, key_hash, lookup);
         break;
     default:
         rrd_set_error("invalid DS type specified (%s)", dst_tmp);
@@ -435,7 +443,8 @@ int parseRRA(
 {
     char     *argvcopy;
     char     *tokptr = "";
-    unsigned short token_idx, period = 0;
+    unsigned short token_idx;
+    long      period;
     int       cf_id = -1;
     int       token_min = 4;
     const char *parsetime_error = NULL;
@@ -520,7 +529,7 @@ int parseRRA(
                 break;
             default:
                 if (rrd_strtodbl(token, NULL, &tmpdbl, NULL) != 2
-                    || tmpdbl < 0.0 || tmpdbl >= 1.0) {
+                    || !(tmpdbl >= 0.0 && tmpdbl < 1.0)) {
                     rrd_set_error("Invalid xff: must be between 0 and 1");
                 }
                 rra_def->par[RRA_cdp_xff_val].u_val = tmpdbl;
@@ -532,7 +541,7 @@ int parseRRA(
             case CF_HWPREDICT:
             case CF_MHWPREDICT:
                 if (rrd_strtodbl(token, NULL, &tmpdbl, NULL) != 2
-                    || tmpdbl <= 0.0 || tmpdbl >= 1.0) {
+                    || !(tmpdbl > 0.0 && tmpdbl < 1.0)) {
                     rrd_set_error("Invalid alpha: must be between 0 and 1");
                 }
                 rra_def->par[RRA_hw_alpha].u_val = tmpdbl;
@@ -540,7 +549,7 @@ int parseRRA(
             case CF_DEVSEASONAL:
             case CF_SEASONAL:
                 if (rrd_strtodbl(token, NULL, &tmpdbl, NULL) != 2
-                    || tmpdbl <= 0.0 || tmpdbl >= 1.0) {
+                    || !(tmpdbl > 0.0 && tmpdbl < 1.0)) {
                     rrd_set_error("Invalid gamma: must be between 0 and 1");
                 }
                 rra_def->par[RRA_seasonal_gamma].u_val = tmpdbl;
@@ -574,7 +583,7 @@ int parseRRA(
             case CF_HWPREDICT:
             case CF_MHWPREDICT:
                 if (rrd_strtodbl(token, NULL, &tmpdbl, NULL) != 2
-                    || tmpdbl < 0.0 || tmpdbl > 1.0) {
+                    || !(tmpdbl >= 0.0 && tmpdbl <= 1.0)) {
                     rrd_set_error("Invalid beta: must be between 0 and 1");
                 }
                 rra_def->par[RRA_hw_beta].u_val = tmpdbl;
@@ -641,10 +650,10 @@ int parseRRA(
                         || atoi(*require_version) < atoi(RRD_VERSION4)) {
                         *require_version = RRD_VERSION4;    /* smoothing-window causes Version 4 */
                     }
-                    if (rra_def->par[RRA_seasonal_smoothing_window].u_val <
-                        0.0
-                        || rra_def->par[RRA_seasonal_smoothing_window].u_val >
-                        1.0) {
+                    if (!(rra_def->par[RRA_seasonal_smoothing_window].u_val
+                          >= 0.0
+                          && rra_def->par[RRA_seasonal_smoothing_window].u_val
+                          <= 1.0)) {
                         rrd_set_error
                             ("Invalid smoothing-window %f: must be between 0 and 1",
                              rra_def->
@@ -657,8 +666,12 @@ int parseRRA(
             case CF_HWPREDICT:
             case CF_MHWPREDICT:
                 /* length of the associated CF_SEASONAL and CF_DEVSEASONAL arrays. */
-                period = atoi(token);
-                if (period > rra_def->row_cnt)
+                period = strtol(token, NULL, 10);
+                if (period < 1)
+                    rrd_set_error
+                        ("Invalid seasonal period %s: must be at least 1",
+                         token);
+                else if ((unsigned long) period > rra_def->row_cnt)
                     rrd_set_error
                         ("Length of seasonal cycle exceeds length of HW prediction array");
                 rra_def->par[RRA_period].u_val = period;
@@ -874,6 +887,8 @@ int rrd_create_r2(
                sizeof(ds_def_t) * trrd.stat_head->ds_cnt);
         memcpy(rrd.rra_def, trrd.rra_def,
                sizeof(rra_def_t) * trrd.stat_head->rra_cnt);
+        /* DS: arguments can add data sources behind these */
+        rpn_keep_missing_ds(rrd.ds_def, rrd.stat_head->ds_cnt);
 
         rrd_close(tf);
     }
@@ -984,6 +999,9 @@ int rrd_create_r2(
         rrd.live_head->last_up = template_latest_last_up;
     }
 
+    if (rrd_check_hw_dependencies(&rrd) != 0)
+        goto done;
+
     rc = rrd_init_data(&rrd);
     if (rc != 0)
         goto done;
@@ -1027,7 +1045,8 @@ int rrd_create_r2(
         rrd_prefill_data(&rrd, sources_rrd_files, mappings, mappings_cnt);
     }
 
-    rc = write_rrd(filename, &rrd);
+    rc = rrd_write_output(filename, &rrd, no_overwrite ? RRD_CREATE_NEW :
+                          RRD_CREATE_REPLACE);
 
   done:
     g_list_free_full(sources_rrd_files, (GDestroyNotify) cleanup_source_file);
@@ -1044,23 +1063,38 @@ int rrd_create_r2(
     return rc;
 }
 
+/* Convert the len characters at str, a data source limit of any length.
+ * "U" means no limit. Returns 0, or -1 with the error set. */
+static int parse_ds_limit(
+    const char *str,
+    size_t len,
+    rrd_value_t *limit,
+    const char *error)
+{
+    char     *number;
+    int       ok;
+
+    if (len == 1 && str[0] == 'U') {
+        *limit = DNAN;
+        return 0;
+    }
+    number = g_strndup(str, len);
+    ok = rrd_strtodbl(number, NULL, limit, error) == 2;
+    g_free(number);
+    return ok ? 0 : -1;
+}
+
 static void parseGENERIC_DS(
     const char *def,
     ds_def_t *ds_def)
 {
-    char      minstr[DS_NAM_SIZE], maxstr[DS_NAM_SIZE];
     const char *parsetime_error = NULL;
 
-    /*
-       int temp;
-
-       temp = sscanf(def,"%lu:%18[^:]:%18[^:]", 
-       &(rrd -> ds_def[ds_idx].par[DS_mrhb_cnt].u_cnt),
-       minstr,maxstr);
-     */
+    /* heartbeat:min:max */
     do {
         char      numbuf[32];
-        size_t    heartbeat_len;
+        size_t    heartbeat_len, min_len, max_len;
+        const char *min, *max;
         char     *colonp;
 
         /* convert heartbeat as count or duration */
@@ -1082,19 +1116,19 @@ static void parseGENERIC_DS(
                                  &(ds_def->par[DS_mrhb_cnt].u_cnt))))
             break;
 
-        if (sscanf(1 + colonp, "%18[^:]:%18[^:]", minstr, maxstr) == 2) {
-            if (minstr[0] == 'U' && minstr[1] == 0)
-                ds_def->par[DS_min_val].u_val = DNAN;
-            else if (rrd_strtodbl
-                     (minstr, 0, &(ds_def->par[DS_min_val].u_val),
-                      "parsing min val") != 2)
-                return;
-
-            if (maxstr[0] == 'U' && maxstr[1] == 0)
-                ds_def->par[DS_max_val].u_val = DNAN;
-            else if (rrd_strtodbl
-                     (maxstr, 0, &(ds_def->par[DS_max_val].u_val),
-                      "parsing max val") != 2)
+        min = colonp + 1;
+        min_len = strcspn(min, ":");
+        max = min + min_len;
+        if (*max == ':')
+            max++;
+        max_len = strcspn(max, ":");
+        if (min_len > 0 && max_len > 0) {
+            if (parse_ds_limit(min, min_len,
+                               &(ds_def->par[DS_min_val].u_val),
+                               "parsing min val") != 0 ||
+                parse_ds_limit(max, max_len,
+                               &(ds_def->par[DS_max_val].u_val),
+                               "parsing max val") != 0)
                 return;
 
             if (ds_def->par[DS_min_val].u_val >=
@@ -1117,7 +1151,7 @@ static void parseGENERIC_DS(
 rra_def_t *create_hw_contingent_rras(
     rra_def_t *rra_defs,
     long unsigned int *rra_cnt,
-    unsigned short period,
+    unsigned long period,
     unsigned long hash)
 {
     size_t    old_size;
@@ -1352,137 +1386,277 @@ static int rrd_init_data(
 }
 
 
-int write_rrd(
-    const char *outfilename,
+/* Refuse to write a file that rrd_open() would not read back. The error
+ * texts are those of rrd_open(). */
+int rrd_check_new_header(
+    const char *filename,
+    const rrd_t *rrd)
+{
+    unsigned long i;
+
+    if (atoi(rrd->stat_head->version) > atoi(RRD_VERSION5)) {
+        rrd_set_error("can't handle RRD file version %s",
+                      rrd->stat_head->version);
+        return -1;
+    }
+    if (rrd->stat_head->pdp_step == 0) {
+        rrd_set_error("header pdp_step is zero");
+        return -1;
+    }
+    for (i = 0; i < rrd->stat_head->rra_cnt; i++) {
+        const rra_def_t *rra = rrd->rra_def + i;
+
+        if (rra->row_cnt == 0 || rra->pdp_cnt == 0) {
+            rrd_set_error("'%s' RRA %lu has zero row_cnt/pdp_cnt", filename,
+                          i);
+            return -1;
+        }
+        /* The time of the oldest row is a signed 64-bit offset from the
+         * last update. The limit must not depend on the size of long:
+         * where long has 32 bits, valid files span more than LONG_MAX
+         * seconds. */
+        if (rra->pdp_cnt > (uint64_t) INT64_MAX / rrd->stat_head->pdp_step ||
+            rra->row_cnt - 1 > (uint64_t) INT64_MAX /
+            ((uint64_t) rra->pdp_cnt * rrd->stat_head->pdp_step)) {
+            rrd_set_error("'%s' header describes an impossibly large "
+                          "database (RRA %lu time span is too large)",
+                          filename, i);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Keep pending cache updates off both sides of a replacement. As before,
+ * FORGET is best effort: a file need not be in the cache. */
+static void forget_cached_rrd(
+    const char *filename)
+{
+    if (rrdc_is_any_connected()) {
+        rrdc_forget(filename);
+        rrd_clear_error();
+    }
+}
+
+static int output_error(
+    const char *operation,
+    int error)
+{
+    rrd_set_error("%s: %s", operation, rrd_strerror(error));
+    errno = error;
+    return -1;
+}
+
+static int sync_parent(
+    const char *filename)
+{
+#if defined(HAVE_FSYNC) && defined(O_DIRECTORY) && !defined(_WIN32)
+    char     *parent = strdup(filename);
+    char     *slash;
+    int       fd, error;
+
+    if (!parent)
+        return output_error("allocating directory name", ENOMEM);
+    slash = strrchr(parent, '/');
+    if (slash)
+        *slash = '\0';
+    fd = open(!slash ? "." : slash == parent ? "/" : parent,
+              O_RDONLY | O_DIRECTORY);
+    error = errno;
+    free(parent);
+    if (fd < 0) {
+        /* Creating a file requires search and write access, not read. */
+        if (error == EACCES)
+            return 0;
+        return output_error("opening RRD directory", error);
+    }
+    error = fsync(fd) == 0 ? 0 : errno;
+    /* Some filesystems do not support syncing directory descriptors. */
+    if (error == EINVAL || error == ENOTSUP)
+        error = 0;
+    if (close(fd) != 0 && !error)
+        error = errno;
+    if (error)
+        return output_error("syncing RRD directory", error);
+#else
+    (void) filename;
+#endif
+    return 0;
+}
+
+static int replace_rrd(
+    const char *temporary,
+    const char *filename,
+    int exclusive)
+{
+    int       rc;
+
+    forget_cached_rrd(filename);
+#ifdef _WIN32
+    /* Windows rename cannot replace an existing file. rrd_open uses
+     * FILE_SHARE_DELETE so that ReplaceFileA can replace an open RRD. */
+    if (!exclusive && _access_s(filename, 0) == 0) {
+        if (!ReplaceFileA(filename, temporary, NULL, 0, NULL, NULL)) {
+            rrd_set_error("Cannot replace %s!", filename);
+            return -1;
+        }
+        rc = 0;
+    } else
+        rc = rename(temporary, filename);
+#else
+    /* Publish without replacing a concurrent creator where the filesystem
+     * supports it. Keep rename on systems without exclusive rename. */
+    rc = -1;
+#if defined(__linux__) && defined(RENAME_NOREPLACE)
+    if (exclusive)
+        rc = renameat2(AT_FDCWD, temporary, AT_FDCWD, filename,
+                       RENAME_NOREPLACE);
+#elif defined(__APPLE__) && defined(RENAME_EXCL)
+    if (exclusive)
+        rc = renamex_np(temporary, filename, RENAME_EXCL);
+#else
+    exclusive = 0;
+#endif
+    if (!exclusive || (rc != 0 && (errno == ENOSYS || errno == EINVAL ||
+                                   errno == ENOTSUP)))
+        rc = rename(temporary, filename);
+#endif
+    if (rc != 0) {
+        int       error = errno;
+
+        rrd_set_error("Cannot rename temporary file to final file!");
+        errno = error;
+        return -1;
+    }
+    forget_cached_rrd(filename);
+    return 0;
+}
+
+/* Take ownership of fd, including when fdopen fails. Keep the first error
+ * if closing the stream also fails. Never sync a pipe or device. */
+static int write_descriptor(
+    int fd,
+    const char *temporary,
+    const char *filename,
     rrd_t *out)
 {
-    int       rc = -1;
-    char     *tmpfilename = NULL;
+    FILE     *fh = fdopen(fd, "wb");
+    struct stat st;
+    int       rc, error;
 
-    /* write out the new file */
-#ifdef HAVE_LIBRADOS
-    if (strncmp("ceph//", outfilename, 6) == 0) {
-        rc = rrd_rados_create(outfilename + 6, out);
-        goto done;
+    if (fh == NULL) {
+        error = errno;
+        close(fd);
+        return output_error("fdopen failed", error);
     }
-#endif
-
-    FILE     *fh = NULL;
-
-    if (strcmp(outfilename, "-") == 0) {
-        fh = stdout;
-        // to stdout
-    } else {
-        /* create RRD with a temporary name, rename atomically afterwards. */
-        tmpfilename = (char *) malloc(strlen(outfilename) + 7);
-        if (tmpfilename == NULL) {
-            rrd_set_error("out of memory");
-            goto done;
-        }
-
-        strcpy(tmpfilename, outfilename);
-        strcat(tmpfilename, "XXXXXX");
-
-        /* this is 0600 according to the manual page */
-        int       tmpfd = mkstemp(tmpfilename);
-
-
-        if (tmpfd < 0) {
-            rrd_set_error("Cannot create temporary file");
-            goto done;
-        }
-
-        fh = fdopen(tmpfd, "wb");
-        if (fh == NULL) {
-            // some error 
-            rrd_set_error("Cannot open output file");
-            goto done;
-        }
-    }
-
     rc = write_fh(fh, out);
-
-    if (fh != NULL && tmpfilename != NULL) {
-        /* tmpfilename != NULL indicates that we did NOT write to stdout,
-           so we have to close the stream and do the rename dance */
-
-        fclose(fh);
-        if (rc == 0) {
-            // renaming is only done if write_fh was successful
-            struct stat stat_buf;
-
-            /* in case we have an existing file, copy its mode... This
-               WILL NOT take care of any ACLs that may be set. Go
-               figure. */
-            if (stat(outfilename, &stat_buf) != 0) {
+    if (rc == 0 && temporary) {
+        /* create copies an existing mode, or uses 0644 regardless of
+         * umask. restore retains the mode selected by open instead. */
+        if (stat(filename, &st) != 0) {
 #ifdef _WIN32
-                stat_buf.st_mode = _S_IREAD | _S_IWRITE;    // have to test it is 
+            st.st_mode = _S_IREAD | _S_IWRITE;
 #else
-                /* an error occurred (file not found, maybe?). Anyway:
-                   set the mode to 0644 using current umask */
-                stat_buf.st_mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
+            st.st_mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
 #endif
-            }
-            if (chmod(tmpfilename, stat_buf.st_mode) != 0) {
-                rrd_set_error("Cannot chmod temporary file!");
-                goto done;
-            }
+        }
+#ifdef _WIN32
+        if (chmod(temporary, st.st_mode) != 0)
+#else
+        if (fchmod(fd, st.st_mode) != 0)
+#endif
+            rc = output_error("Cannot chmod temporary file!", errno);
+    }
+#if defined(_WIN32)
+    if (rc == 0 && GetFileType((HANDLE) _get_osfhandle(fd)) ==
+        FILE_TYPE_DISK && _commit(fd) != 0)
+        rc = output_error("syncing RRD", errno);
+#elif defined(HAVE_FSYNC)
+    if (rc == 0 && fstat(fd, &st) != 0)
+        rc = output_error("checking RRD output", errno);
+    if (rc == 0 && S_ISREG(st.st_mode) && fsync(fd) != 0)
+        rc = output_error("syncing RRD", errno);
+#endif
+    error = errno;
+    if (fclose(fh) != 0 && rc == 0)
+        return output_error("closing RRD", errno);
+    errno = error;
+    return rc;
+}
 
-            // before we rename the file to the target file: forget all cached changes....
-            if (rrdc_is_any_connected()) {
-                // is it a good idea to just ignore the error ????
-                rrdc_forget(outfilename);
-                rrd_clear_error();
-            }
+int rrd_write_output(
+    const char *filename,
+    rrd_t *out,
+    rrd_output_mode_t mode)
+{
+    char     *temporary = NULL;
+    size_t    size;
+    int       fd, rc, error, created = 1;
+
+    if (rrd_check_new_header(filename, out) != 0)
+        return -1;
+#ifdef HAVE_LIBRADOS
+    if (strncmp("ceph//", filename, 6) == 0)
+        return rrd_rados_create(filename + 6, out);
+#endif
+    if (strcmp(filename, "-") == 0)
+        return write_fh(stdout, out);
+
+    if (mode == RRD_RESTORE_NEW || mode == RRD_RESTORE_FORCE) {
+        /* Keep restore's umask, symlink and hard-link semantics. Only
+         * remove a failed output if this operation created it. */
+        int       flags = O_WRONLY | O_CREAT;
 
 #ifdef _WIN32
-/* In Windows, renaming to an existing file is not allowed. Even, if the file
- * is deleted before, using _unlink() here. Furthermore the FILE_SHARE_DELETE
- * flag is required, which is used in CreateFileA in rrd_open.c
- * Check first, if the file exists. Use ReplaceFileA if the file exists.
- * Otherwise rename as usual */
-            if (_access_s(outfilename, 0) == 0) {
-                if (ReplaceFileA(outfilename, tmpfilename, NULL, 0, 0, 0) ==
-                    0) {
-                    rrd_set_error("Cannot replace %s!", outfilename);
-                    goto done;
-                }
-            } else {
-                if (rename(tmpfilename, outfilename) != 0) {
-                    rrd_set_error
-                        ("Cannot rename temporary file to final file!");
-                    goto done;
-                }
-            }
-#else
-            if (rename(tmpfilename, outfilename) != 0) {
-                rrd_set_error("Cannot rename temporary file to final file!");
-                goto done;
-            }
+        flags |= O_BINARY;
 #endif
+        fd = open(filename, flags | O_EXCL, 0666);
+        if (fd < 0 && errno == EEXIST && mode == RRD_RESTORE_FORCE) {
+            created = 0;
+            fd = open(filename, flags, 0666);
+        }
+        if (fd < 0) {
+            error = errno;
+            rrd_set_error("creating '%s': %s", filename, rrd_strerror(error));
+            errno = error;
+            return -1;
+        }
+    } else {
+        size_t    length = strlen(filename);
 
-            // after the rename: forget the file again, just to be sure...
-            if (rrdc_is_any_connected()) {
-                // is it a good idea to just ignore the error ????
-                rrdc_forget(outfilename);
-                rrd_clear_error();
-            }
-        } else {
-            /* in case of any problems during write: just remove the
-               temporary file! */
-            unlink(tmpfilename);
+        if (rrd_add_overflow(length, sizeof("XXXXXX"), &size) ||
+            (temporary = malloc(size)) == NULL)
+            return output_error("out of memory", ENOMEM);
+        memcpy(temporary, filename, length);
+        memcpy(temporary + length, "XXXXXX", sizeof("XXXXXX"));
+        fd = mkstemp(temporary);
+        if (fd < 0) {
+            error = errno;
+            free(temporary);
+            return output_error("Cannot create temporary file", error);
         }
     }
-  done:
-    if (tmpfilename != NULL) {
-        /* remove temp. file by name - and ignore errors, because it might have 
-         * been successfully renamed. And if somebody else used the same temp.
-         * file name - well that is bad luck, I guess.. */
-        unlink(tmpfilename);
-        free(tmpfilename);
-    }
 
-    return rc;
+    rc = write_descriptor(fd, temporary, filename, out);
+    if (rc == 0 && temporary)
+        rc = replace_rrd(temporary, filename, mode == RRD_CREATE_NEW);
+    error = errno;
+    if (rc != 0 && created)
+        unlink(temporary ? temporary : filename);
+    free(temporary);
+    if (rc != 0) {
+        errno = error;
+        return -1;
+    }
+    /* A directory sync failure cannot undo a completed rename. */
+    return created ? sync_parent(filename) : 0;
+}
+
+int write_rrd(
+    const char *filename,
+    rrd_t *out)
+{
+    return rrd_write_output(filename, out, RRD_CREATE_REPLACE);
 }
 
 int write_fh(
@@ -1500,9 +1674,10 @@ int write_fh(
 #define FWRITE_CHECK(ptr, size, nitems, fp)                    \
     do {                                                       \
         if (fwrite((ptr), (size), (nitems), (fp)) != (nitems)) \
-            return (-1);                                       \
+            goto write_error;                                  \
     } while (0)
 
+    errno = 0;
     FWRITE_CHECK(rrd->stat_head, sizeof(stat_head_t), 1, fh);
     FWRITE_CHECK(rrd->ds_def, sizeof(ds_def_t), rrd->stat_head->ds_cnt, fh);
     FWRITE_CHECK(rrd->rra_def, sizeof(rra_def_t), rrd->stat_head->rra_cnt,
@@ -1529,10 +1704,12 @@ int write_fh(
         }
     }
 
-    if (fflush(fh) != 0)
-        return (-1);
+    if (fflush(fh) != 0 || ferror(fh))
+        goto write_error;
+    return 0;
 
-    return (0);
+  write_error:
+    return output_error("writing RRD", errno ? errno : EIO);
 
 #undef FWRITE_CHECK
 }                       /* int write_file */
@@ -2069,6 +2246,48 @@ static void prefill_bin(
 }
 
 
+/* Convert a pdp_prep copied from a source RRD with a different step.
+ *
+ * PDP_val is the sum of rate * seconds over the known seconds of the PDP
+ * the source is building, and the target PDP covers a different time.
+ * Assume that the unknown seconds of the source came first and that the
+ * rate was constant after them, and keep the part both PDPs share. All
+ * other seconds of the target PDP are unknown.
+ */
+static void rescale_pdp_prep(
+    const rrd_t *rrd,
+    const rrd_t *srrd,
+    pdp_prep_t *pdp)
+{
+    double    source_end = (double) srrd->live_head->last_up +
+        srrd->live_head->last_up_usec / 1e6;
+    double    source_known =
+        (double) (srrd->live_head->last_up %
+                  (time_t) srrd->stat_head->pdp_step) +
+        srrd->live_head->last_up_usec / 1e6 -
+        (double) pdp->scratch[PDP_unkn_sec_cnt].u_cnt;
+    double    target_end = (double) rrd->live_head->last_up;
+    double    target_elapsed =
+        (double) (rrd->live_head->last_up %
+                  (time_t) rrd->stat_head->pdp_step);
+    double    begin = source_end - source_known;
+    double    end = source_end < target_end ? source_end : target_end;
+    double    shared;
+
+    if (begin < target_end - target_elapsed)
+        begin = target_end - target_elapsed;
+    shared = end - begin;
+
+    if (source_known > 0 && shared > 0) {
+        pdp->scratch[PDP_val].u_val *= shared / source_known;
+    } else {
+        shared = 0;
+        pdp->scratch[PDP_val].u_val = DNAN;
+    }
+    pdp->scratch[PDP_unkn_sec_cnt].u_cnt =
+        (unsigned long) (target_elapsed - shared + 0.5);
+}
+
 /* 
  * prefill last value for the target RRA if we haven't done so yet (That is, 
  * if the last value is still unknown). We can only *really* do this, if the 
@@ -2132,28 +2351,14 @@ static void prefill_pdp_prep(
                        srrd->pdp_prep + candidate->extra.l,
                        sizeof(pdp_prep_t));
 
-                /* in case the step sizes of target and source do not match, 
-                 * we take an additional look at the unknown seconds, because that
-                 * value should not be larger than the step size.
-                 * 
-                 * We also assume, that it is unusual to explicitly add unknown data to an
-                 * RRD, so we use the current value in any case, and assume the unknown data to
-                 * be at the beginning of the current pdp_prep time range.
-                 * 
-                 * I really hope that I got the semantics right here - PSt.
-                 */
-
-                if (rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].u_val >
-                    rrd->stat_head->pdp_step) {
-                    long      source_known =
-                        srrd->stat_head->pdp_step -
-                        rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].
-                        u_val;
-                    long      max_target_known =
-                        rrd->live_head->last_up - current_pdp_begin_time;
-
+                if (rrd->stat_head->pdp_step != srrd->stat_head->pdp_step) {
+                    rescale_pdp_prep(rrd, srrd, rrd->pdp_prep + ds_index);
+                } else if (rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].
+                           u_cnt > rrd->stat_head->pdp_step) {
+                    /* released tune --step left such counts behind; the
+                     * PDP is all unknown */
                     rrd->pdp_prep[ds_index].scratch[PDP_unkn_sec_cnt].u_cnt =
-                        max(0, max_target_known - source_known);
+                        rrd->stat_head->pdp_step;
                 }
 
                 /* we now have set a known last DS value in the pdp_prep, break 
@@ -2510,7 +2715,7 @@ static long rra_for_cdp_prefilling(
 
         for (ii = 0; ii < rrd->stat_head->ds_cnt; ii++) {
             init_cdp(rrd, &(rrd->rra_def[found_rra_index]),
-                     rrd->pdp_prep + found_rra_index,
+                     rrd->pdp_prep + ii,
                      rrd->cdp_prep +
                      rrd->stat_head->ds_cnt * found_rra_index + ii);
         }

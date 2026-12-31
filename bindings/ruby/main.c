@@ -5,7 +5,7 @@
 #include <unistd.h>
 #include <ruby.h>
 #include <math.h>
-#include "rrd_tool.h"
+#include <rrd.h>
 
 typedef struct string_arr_t {
     int       len;
