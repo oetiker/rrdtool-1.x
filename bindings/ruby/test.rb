@@ -2,13 +2,11 @@
 # $Id: test.rb,v 1.2 2002/10/22 17:34:00 miles Exp $
 # Driver does not carry cash.
 
-$: << '/scratch/rrd12build/lib/ruby/1.8/i386-linux/'
-
 require "RRD"
 
 name = "test"
 rrd = "#{name}.rrd"
-start_time = Time.now.to_i
+start_time = Time.now.to_i / 300 * 300
 end_time = start_time.to_i + 300 * 300
 
 puts "creating #{rrd}"
@@ -23,12 +21,15 @@ puts
 
 puts "updating #{rrd}"
 start_time.step(end_time, 300) { |i|
-    RRD.update(rrd, "#{i}:#{rand(100)}:#{Math.sin(i / 800) * 50 + 50}")
+    RRD.update(rrd, "#{i}:#{(i - start_time) / 300}:#{Math.sin(i / 800) * 50 + 50}")
 }
 puts
 
 puts "fetching data from #{rrd}"
-(fstart, fend, data) = RRD.fetch(rrd, "--start", start_time.to_s, "--end", end_time.to_s, "AVERAGE")
+(fstart, fend, names, data, step) = RRD.fetch(rrd, "--start", start_time.to_s, "--end", end_time.to_s, "AVERAGE")
+abort "unexpected data sources" unless names == %w[a b]
+abort "unexpected fetch step" unless step == 300
+abort "missing first sample" unless data.first && data.first[0] == 1.0
 puts "got #{data.length} data points from #{fstart} to #{fend}"
 puts
 
@@ -50,10 +51,8 @@ RRD.graph(
 puts
 
 # last method test
-if end_time != RRD.last("#{rrd}").to_i
-    puts "last method expects #{Time.at(end_time)}."
-    puts "                But #{RRD.last("#{rrd}")} returns."
-end
+last = RRD.last(rrd).to_i
+abort "expected last update #{end_time}, got #{last}" unless last == end_time
 puts
 
 # xport method test
@@ -66,6 +65,8 @@ puts "xporting data from #{rrd}"
 	"DEF:B=#{rrd}:b:AVERAGE",
 	"XPORT:A:a",
 	"XPORT:B:b")
+abort "unexpected export legend" unless col == 2 && legend == %w[a b]
+abort "missing export rows" if data.empty?
 puts "Xported #{col} columns(#{legend.join(", ")}) with #{data.length} rows from #{fstart} to #{fend} and step #{step}\n"
 
 print "This script has created #{name}.png in the current directory\n";

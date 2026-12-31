@@ -16,7 +16,7 @@ rrd.create(
 local num_points = 0
 for t=start, start+300*300, 300 do
   local s = string.format('%d:%d:%f', t,
-                          math.random(100), math.sin(t/800)*50+50)
+                          (t-start)/300, math.sin(t/800)*50+50)
   rrd.update(name, s)
   num_points = num_points + 1
 end
@@ -25,6 +25,7 @@ io.write('rrd file created with ', num_points, ' points, from ', start,
          ' to ', start+300*300, '\n')
 
 io.write('\n-- Testing rrd.info\n')
+assert(rrd.last(name) == start+300*300, 'unexpected last update')
 local info = rrd.info(name)
 for k,v in pairs(info) do
   io.write(k, '=', v, '\n')
@@ -36,6 +37,9 @@ io.write('fetching data from ', name, ' - interval: ', start, ' to ',
          start+300*300, '\n') 
 local fstart, fstep, fnames, fdata =
   rrd.fetch(name, '--start', start, '--end', start+300*300+10, 'AVERAGE')
+assert(fstep == 300, 'unexpected fetch step')
+assert(#fnames == 2 and fnames[1] == 'a' and fnames[2] == 'b', 'unexpected data sources')
+assert(fdata[1][1] == 1, 'missing first sample')
 io.write('got ', #fdata[1], ' data sources with ', #fdata,
          ' data points each.\n')
 

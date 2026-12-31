@@ -19,7 +19,7 @@ $RRDTOOL create ${BUILD}.rrd \
     RRA:AVERAGE:0.5:1:600
 report "create"
 
-is_cached && exit 0
+exit_if_cached_running 77 "SKIP: SVG checks use local files"
 
 $RRDTOOL update ${BUILD}.rrd \
     920804700:1 920805000:3 920805300:2 920805600:5 920805900:4
@@ -33,9 +33,16 @@ svg () {
         LINE1:v#000000:value
 }
 
-if ! svg ${BUILD}.svg > /dev/null 2>&1; then
-    ok "no SVG support, skipping"
-    exit 0
+# A build without the Cairo SVG backend rejects the format. Other
+# rendering errors must fail the test, even if an old graph is present.
+rm -f "${BUILD}.svg" "${BUILD}-zoom.svg" "${BUILD}-nogridfit.svg" || exit 1
+err=$(svg "${BUILD}.svg" 2>&1 >/dev/null)
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    case "$err" in
+        *"unsupported graphics format 'SVG'"*) echo "SKIP: no SVG support"; exit 77 ;;
+        *) fail "$rc" "render SVG: $err" ;;
+    esac
 fi
 
 # print how many stroked paths the style sheet in the given file selects
@@ -82,13 +89,14 @@ check () {
 
 check ${BUILD}.svg "SVG file"
 
-svg - > ${BUILD}-stdout.svg
+svg - > "${BUILD}-stdout.svg" || fail $? "render SVG on stdout"
 check ${BUILD}-stdout.svg "SVG on stdout"
 
-svg ${BUILD}-zoom.svg --zoom 2 > /dev/null
+svg ${BUILD}-zoom.svg --zoom 2 > /dev/null || fail $? "render zoomed SVG"
 check ${BUILD}-zoom.svg "SVG with --zoom 2"
 
-svg ${BUILD}-nogridfit.svg --no-gridfit > /dev/null
+svg ${BUILD}-nogridfit.svg --no-gridfit > /dev/null || fail $? "render SVG without grid fitting"
+grep -q '<svg' "${BUILD}-nogridfit.svg" || fail $? "missing SVG without grid fitting"
 if grep -q '<style' ${BUILD}-nogridfit.svg; then
     fail 1 "--no-gridfit should leave out the style sheet"
 else
