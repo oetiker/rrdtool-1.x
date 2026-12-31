@@ -26,6 +26,7 @@ AC_DEFUN([EX_CHECK_ALL],
 [
  AC_LANG_PUSH(C)
  EX_CHECK_STATE=NO
+ AC_SUBST([RRD_PC_LIBDIRS])
  ex_check_save_LIBS=${LIBS}
  ex_check_save_CPPFLAGS=${CPPFLAGS}
  ex_check_save_LDFLAGS=${LDFLAGS}
@@ -42,7 +43,8 @@ AC_DEFUN([EX_CHECK_ALL],
     if test "$PKGCONFIG" != "no"; then
           if $PKGCONFIG --exists $4; then
              CPPFLAGS=${CPPFLAGS}" "`$PKGCONFIG --cflags $4`
-             LDFLAGS=${LDFLAGS}" "`$PKGCONFIG --libs-only-L $4`
+             ex_check_libdirs=`$PKGCONFIG --libs-only-L $4`
+             LDFLAGS="$LDFLAGS $ex_check_libdirs"
              LDFLAGS=${LDFLAGS}" "`$PKGCONFIG --libs-only-other $4`
              LIBS=${LIBS}" "`$PKGCONFIG --libs-only-l $4`
 	     dnl remove the cached value and test again
@@ -51,6 +53,16 @@ AC_DEFUN([EX_CHECK_ALL],
 	         unset ac_cv_header_`echo $3 | sed ['s/[^_a-zA-Z0-9]/_/g;s/^[0-9]/_/']`
 		 AC_CHECK_HEADER($3,[EX_CHECK_STATE=YES],[])
 	     ],[])
+             dnl The retry probed with extra flags. A later configure -C
+             dnl must not reuse that result for the plain compiler probe.
+             AS_UNSET([ac_cv_lib_[]AS_TR_SH([$1])_$2])
+             AS_UNSET([ac_cv_header_[]AS_TR_SH([$3])])
+             dnl Export dependency search paths for static clients, without
+             dnl copying user LDFLAGS or a build sysroot into librrd.pc.
+             if test "$EX_CHECK_STATE" = YES && test "$cross_compiling" = no &&
+                test -z "$PKG_CONFIG_SYSROOT_DIR" && test -n "$ex_check_libdirs"; then
+                RRD_PC_LIBDIRS="$RRD_PC_LIBDIRS $ex_check_libdirs"
+             fi
           else
              AC_MSG_WARN([
 ----------------------------------------------------------------------------
