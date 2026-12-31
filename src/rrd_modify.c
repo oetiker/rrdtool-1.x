@@ -10,7 +10,6 @@
 #include "rrd_rpncalc.h"
 #include "rrd_hw.h"         /* rrd_check_hw_dependencies */
 #include "rrd_client.h"
-#include "rrd_restore.h"   /* write_file */
 #include "rrd_create.h"    /* parseDS */
 #include "rrd_update.h"    /* update_cdp */
 #include "rrd_modify.h"

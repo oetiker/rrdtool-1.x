@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 #include "rrd_tool.h"
+#include "rrd_checked_size.h"
 #include "compat-cloexec.h"
 #include "unused.h"
 
@@ -70,40 +71,6 @@ DWORD     dwCreationDisposition = 0;
  * otherwise wrap size_t, pass the "> file_len" bounds check, and alias or
  * iterate past the mapped file.
  */
-#if defined(__has_builtin)
-#define RRD_HAVE_OVERFLOW_BUILTINS (__has_builtin(__builtin_mul_overflow) && __has_builtin(__builtin_add_overflow))
-#elif defined(__GNUC__) && __GNUC__ >= 5
-#define RRD_HAVE_OVERFLOW_BUILTINS 1
-#else
-#define RRD_HAVE_OVERFLOW_BUILTINS 0
-#endif
-
-static inline int rrd_mul_overflow(
-    size_t a,
-    size_t b,
-    size_t *out)
-{
-#if RRD_HAVE_OVERFLOW_BUILTINS
-    return __builtin_mul_overflow(a, b, out);
-#else
-    *out = a * b;
-    return b != 0 && a > (size_t) -1 / b;
-#endif
-}
-
-static inline int rrd_add_overflow(
-    size_t a,
-    size_t b,
-    size_t *out)
-{
-#if RRD_HAVE_OVERFLOW_BUILTINS
-    return __builtin_add_overflow(a, b, out);
-#else
-    *out = a + b;
-    return a > (size_t) -1 - b;
-#endif
-}
-
 #ifdef HAVE_MMAP
 /* the cast to void* is there to avoid this warning seen on ia64 with certain
    versions of gcc: 'cast increases required alignment of target type'

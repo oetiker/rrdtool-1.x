@@ -56,6 +56,14 @@ void init_cdp(const rrd_t *rrd,
 /* Set an error and return -1 when rrd_open() would refuse to read the file
    that is about to be written. */
 int rrd_check_new_header(const char *filename, const rrd_t *rrd);
+typedef enum {
+    RRD_CREATE_REPLACE,
+    RRD_CREATE_NEW,
+    RRD_RESTORE_NEW,
+    RRD_RESTORE_FORCE
+} rrd_output_mode_t;
+
+int rrd_write_output(const char *filename, rrd_t *out, rrd_output_mode_t mode);
 int write_rrd(const char *outfilename, rrd_t *out);
 int write_fh(FILE *fh, rrd_t *rrd);
 
