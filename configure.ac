@@ -859,7 +859,7 @@ AM_CONDITIONAL(BUILD_RUBY,[test -n "$COMP_RUBY"])
 
 dnl Check for Lua.
 dnl distributions often install only a versioned interpreter
-AC_PATH_PROGS(LUA, [lua lua5.4 lua5.3 lua5.2 lua5.1], no)
+AC_PATH_PROGS(LUA, [lua lua5.5 lua5.4 lua5.3 lua5.2 lua5.1], no)
 
 AC_ARG_ENABLE(lua,AS_HELP_STRING([--disable-lua],[do not build the lua modules]),
 [],[enable_lua=yes])
@@ -879,6 +879,39 @@ LUA_EOF
     lua_vdot=$LUA_MAJOR.$LUA_MINOR
     lua_vndot=$LUA_MAJOR$LUA_MINOR
     lua_version=$LUA_MAJOR.$LUA_MINOR.$LUA_POINT
+    # Lua may live entirely outside the compiler's default search path.
+    # Use only metadata for the selected interpreter, including lua5.5.
+    lua_save_CPPFLAGS=$CPPFLAGS
+    lua_save_LIBS=$LIBS
+    lua_pkg_found=no
+    LIBS=
+    if test "$PKGCONFIG" != "no"; then
+      if test "$lua_vndot" = "50"; then
+        lua_pkg_prefix=lualib
+      else
+        lua_pkg_prefix=lua
+      fi
+      for f in $lua_pkg_prefix$lua_vdot $lua_pkg_prefix$lua_vndot $lua_pkg_prefix-$lua_vdot $lua_pkg_prefix; do
+        lua_exec_prefix=`$PKGCONFIG --variable=prefix $f 2>/dev/null` || continue
+        test "$lua_exec_prefix/bin" = "${LUA%/*}" || continue
+        lua_pkg_version=`$PKGCONFIG --modversion $f 2>/dev/null` || continue
+        case "$lua_pkg_version" in
+          "$lua_vdot"|"$lua_vdot".*) ;;
+          *) continue ;;
+        esac
+        lua_cflags=`$PKGCONFIG --cflags $f 2>/dev/null` || continue
+        lua_libs=`$PKGCONFIG --libs $f 2>/dev/null` || continue
+        LUA_CFLAGS=$lua_cflags
+        LUA_INSTALL_CMOD=`$PKGCONFIG --variable=INSTALL_CMOD $f 2>/dev/null`
+        LUA_INSTALL_LMOD=`$PKGCONFIG --variable=INSTALL_LMOD $f 2>/dev/null`
+        CPPFLAGS="$LUA_CFLAGS $CPPFLAGS"
+        LIBS=$lua_libs
+        lua_pkg_found=yes
+        break
+      done
+    fi
+
+    lua_headerdir=no
     AC_CHECK_HEADER(lua$lua_vndot/lua.h,
       [AC_CHECK_HEADER(lua$lua_vndot/lualib.h,
         [AC_CHECK_HEADER(lua$lua_vndot/lauxlib.h,
@@ -909,57 +942,32 @@ LUA_EOF
       enable_lua=no
       AC_MSG_WARN([Lua $lua_vdot found but not lua.h, lualib.h and lauxlib.h! Please install the -dev packages for Lua $lua_vdot])
     else
-      # OK, headers found, let's check the libraries (LIBS is not used)
-      LIBS=
       lua_havelib=no
       LUA_HAVE_COMPAT51=DONT_HAVE_COMPAT51
-      RRD_SEARCH_LIBS(lua_call, [#include <${lua_headerdir:+$lua_headerdir/}lua.h>], [0, 0, 0], lua$lua_vdot lua$lua_vndot lua,
-        [AC_SEARCH_LIBS(luaL_openlibs, lua$lua_vdot lua$lua_vndot lua,
+      # Do not combine a versioned Lua from pkg-config with another
+      # interpreter's unversioned library while checking the 5.5 symbols.
+      lua_candidates=
+      lualib_candidates=
+      if test "$lua_pkg_found" = no || test "$lua_vdot" = 5.0; then
+        lua_candidates="lua$lua_vdot lua$lua_vndot lua"
+        lualib_candidates="lualib$lua_vndot lualib$lua_vdot lualib"
+      fi
+      RRD_SEARCH_LIBS(lua_call, [#include <${lua_headerdir:+$lua_headerdir/}lua.h>], [0, 0, 0], $lua_candidates,
+        [AC_SEARCH_LIBS(luaL_openlibs, $lua_candidates,
           [lua_havelib=LUA$lua_vndot],
-          [AC_SEARCH_LIBS(luaL_openselectedlibs, lua$lua_vdot lua$lua_vndot lua,
+          [AC_SEARCH_LIBS(luaL_openselectedlibs, $lua_candidates,
             [lua_havelib=LUA$lua_vndot],
-            [AC_SEARCH_LIBS(luaL_module, lualib$lua_vndot lualib$lua_vdot lualib,
+            [AC_SEARCH_LIBS(luaL_module, $lualib_candidates,
               [lua_havelib=$lua_vndot; $LUA -l compat-5.1 2>/dev/null;
                test "$?" = "0" && LUA_HAVE_COMPAT51=HAVE_COMPAT51],
-              [AC_SEARCH_LIBS(luaL_openlib, lualib$lua_vdot lualib$lua_vndot lualib,
+              [AC_SEARCH_LIBS(luaL_openlib, $lualib_candidates,
                 [lua_havelib=$lua_vndot],
                 [COMP_LUA=], [-lm])], [-lm])], [-lm])], [-lm])],
         [COMP_LUA=], [-lm])
-      lua_libs=$LIBS
-      LIBS=
+      LUA_LFLAGS=$LIBS
 
       # Options to pass when configuring Lua module
       if test  "$lua_havelib" != "no"; then
-        # OK, headers and libs found. Try to set lua flags
-        # and modules installation dirs with pkg-config
-        if test "$PKGCONFIG" != "no"; then
-          if test "$lua_vndot" = "50"; then
-            lua_pkg_prefix=lualib
-          else
-            lua_pkg_prefix=lua
-          fi
-          # try with dot, without dot and finally without version
-          for f in $lua_pkg_prefix$lua_vdot $lua_pkg_prefix$lua_vndot $lua_pkg_prefix; do
-            lua_exec_prefix=`$PKGCONFIG --variable=prefix $f 2>/dev/null`
-            # Match the selected interpreter's version, including versioned
-            # executables such as /usr/bin/lua5.4.
-            lua_pkg_version=`$PKGCONFIG --modversion $f 2>/dev/null`
-            case "$lua_pkg_version" in
-              "$lua_vdot"|"$lua_vdot".*) lua_pkg_matches=yes ;;
-              *) lua_pkg_matches=no ;;
-            esac
-            if test "$lua_pkg_matches" = yes \
-                && test "$lua_exec_prefix/bin" = "${LUA%/*}"; then
-                # OK, found CFLAGS. Get Lua LFLAGS and modules install dir
-                LUA_CFLAGS=`$PKGCONFIG --cflags $f 2>/dev/null`
-                LUA_LFLAGS=`$PKGCONFIG --libs $f 2>/dev/null`
-                LUA_INSTALL_CMOD=`$PKGCONFIG --variable=INSTALL_CMOD $f 2>/dev/null`
-                LUA_INSTALL_LMOD=`$PKGCONFIG --variable=INSTALL_LMOD $f 2>/dev/null`
-                break
-            fi
-          done
-        fi
-
         LUA_RRD_LIBDIR="$libdir/lua/$lua_vdot"
         # if lua 5.0 can't find compat-5.1, force installation of
         # compat-5.1.lua together with RRDtool.
@@ -968,11 +976,13 @@ LUA_EOF
           LUA_INSTALL_LMOD="$LUA_RRD_LIBDIR"
         fi
 
-        # if not set with pkg-config, use default values in src packages compat-5.1, lua 5.1
-        if test "$LUA_CFLAGS" = ""; then
+        # A system include directory can give a successful but empty --cflags.
+        if test "$lua_pkg_found" = no; then
           AC_MSG_WARN(Setting Lua include and lib flags to defaults in compat-5.1 and lua 5.1 sources)
           LUA_CFLAGS="-I/usr/local/include -I/usr/local/include/lua -I/usr/local/include/lua/$lua_vdot"
-          LUA_LFLAGS="-L/usr/local/lib -L/usr/local/lib/lua -L/usr/local/lib/lua/$lua_vdot $lua_libs"
+          LUA_LFLAGS="-L/usr/local/lib -L/usr/local/lib/lua -L/usr/local/lib/lua/$lua_vdot $LUA_LFLAGS"
+        fi
+        if test -z "$LUA_INSTALL_CMOD"; then
           LUA_INSTALL_CMOD="/usr/local/lib/lua/$lua_vdot"
         fi
 
@@ -998,6 +1008,8 @@ LUA_EOF
         AC_MSG_RESULT([Lua headers found but not the libraries! Please reinstall the dev packages for Lua $LUA_MAJOR.$LUA_MINOR])
       fi
     fi
+    CPPFLAGS=$lua_save_CPPFLAGS
+    LIBS=$lua_save_LIBS
   fi
 fi
 dnl If Lua 5.0, we need compat-5.1. Add ours unless already
