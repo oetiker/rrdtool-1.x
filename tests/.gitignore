@@ -14,6 +14,7 @@
 /restore-text
 /write-failures
 /update-close
+/dump-read-error
 /.libs/
 /graph-security
 /rpn-failures
