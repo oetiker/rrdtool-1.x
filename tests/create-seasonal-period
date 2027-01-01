@@ -2,6 +2,7 @@
 
 # The seasonal period of HWPREDICT and MHWPREDICT.  Create crashed on 0,
 # and cut the number to 16 bits: 65536 crashed too, 70000 became 4464.
+# It ignored text after the number: "1d" and "1abc" both became 1.
 
 . $(dirname $0)/functions
 
@@ -20,9 +21,9 @@ create() {
 }
 
 for cf in HWPREDICT MHWPREDICT; do
-	for period in 0 -1 abc; do
+	for period in 0 -1 abc 20abc 1dx 1.5 90s; do
 		create $cf $period
-		[ $? != 0 ] && grep -q "Invalid seasonal period $period: must be at least 1" $B.out \
+		[ $? != 0 ] && grep -q "Invalid seasonal period $period: " $B.out \
 			&& [ ! -e $B.rrd ]
 		report -s $? "$cf with seasonal period $period is refused ($(cat $B.out))"
 	done
@@ -35,6 +36,13 @@ for cf in HWPREDICT MHWPREDICT; do
 		ROWS=$($RRDTOOL info $B.rrd | sed -n 's/^rra\[[124]\]\.rows = //p' | sort -u)
 		[ "$ROWS" = $period ]
 		report -s $? "$cf with seasonal period $period makes RRAs of that length (got $ROWS)"
+	done
+	# a duration counts in steps of 60 seconds; "1d" was read as 1
+	for period in 1d:1440 2h:120 120s:2; do
+		create $cf ${period%:*}
+		ROWS=$($RRDTOOL info $B.rrd | sed -n 's/^rra\[[124]\]\.rows = //p' | sort -u)
+		[ "$ROWS" = ${period#*:} ]
+		report -s $? "$cf with seasonal period ${period%:*} makes RRAs of ${period#*:} rows (got $ROWS)"
 	done
 done
 
