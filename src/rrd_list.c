@@ -224,6 +224,13 @@ char *rrd_list_r(int recursive, const char *dirname)
 				continue;
 			}
 
+			/* only RRD files, whatever else the pattern matches */
+			if (!has_rrd_suffix(ptr + 1) ||
+			    stat(buf.gl_pathv[i], &st) != 0 ||
+			    !S_ISREG(st.st_mode)) {
+				continue;
+			}
+
 			if (asprintf(&next, "%s%s\n", out ? out : "",
 				     ptr + 1) == -1) {
 				free(out);
