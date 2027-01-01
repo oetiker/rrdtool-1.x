@@ -65,6 +65,7 @@ AM_TESTS_ENVIRONMENT = \
 script_tests += update-compute-only
 script_tests += updatev-daemon-address
 script_tests += create-seasonal-period
+script_tests += duration-trailing-text
 script_tests += tune-smoothing-window-v3
 
 CLEANFILES = *.rrd info-cached1.xml \

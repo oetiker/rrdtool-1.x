@@ -1,0 +1,45 @@
+#!/bin/bash
+
+# Text after the suffix of a duration was ignored: "--step 1mx" was read as
+# "1m".
+
+. "$(dirname "$0")/functions"
+
+# the checks look at the file itself
+exit_if_cached_running 77 "SKIP: needs local files"
+
+# check every value, not just up to the first failure
+CONTINUE=yes
+
+B=$BUILDDIR/$(basename "$0")
+
+# create STEP HEARTBEAT PDPS ROWS
+create() {
+	rm -f "$B.rrd"
+	$RRDTOOL create "$B.rrd" --start 1300000000 --step "$1" \
+		"DS:a:GAUGE:$2:0:U" "RRA:LAST:0.5:$3:$4" > "$B.out" 2>&1
+}
+
+refused() {
+	[ "$1" != 0 ] && grep -q "value has trailing garbage" "$B.out"
+	report -s $? "$2 is refused ($(cat "$B.out"))"
+}
+
+for bad in 1mx 1mm 1m30s "1m "; do
+	create "$bad" 5m 1 10;  refused $? "step '$bad'"
+	create 1m "$bad" 1 10;  refused $? "heartbeat '$bad'"
+	create 1m 5m "$bad" 10; refused $? "RRA step '$bad'"
+	create 1m 5m 1 "$bad";  refused $? "row count '$bad'"
+done
+
+create 1m 5m 5m 1h
+report "durations with one suffix are accepted"
+ROWS=$($RRDTOOL info "$B.rrd" | sed -n 's/^rra\[0\]\.rows = //p')
+[ "$ROWS" = 12 ]
+report -s $? "one hour in steps of five minutes is 12 rows (got $ROWS)"
+
+$RRDTOOL fetch "$B.rrd" LAST -r 5mx > "$B.out" 2>&1
+refused $? "fetch resolution '5mx'"
+
+rm -f "$B.rrd" "$B.out"
+exit $(( FAILURES > 0 ))
