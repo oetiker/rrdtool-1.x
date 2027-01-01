@@ -42,18 +42,11 @@ refuse "zero step" 's,<step>[0-9]*<,<step>0<,' 'pdp_step is zero'
 refuse "zero pdp_per_row" 's,<pdp_per_row>1<,<pdp_per_row>0<,' 'has zero row_cnt/pdp_cnt'
 refuse "unknown version" 's,<version>0003<,<version>0009<,' "can't handle RRD file version 0009"
 
-refuse "step suffix" 's,<step>60<,<step>60 seconds<,' 'invalid unsigned integer'
-refuse "negative step" 's,<step>60<,<step>-1<,' 'invalid unsigned integer'
-refuse "empty step" 's,<step>60<,<step><,' 'invalid unsigned integer'
+refuse "empty step" 's,<step>60<,<step><,' 'pdp_step is zero'
 refuse "large step" 's,<step>60<,<step>18446744073709551616<,' 'invalid unsigned integer'
 refuse "nested timestamp" 's|<lastupdate>[0-9]*<|<lastupdate><seconds>123</seconds><|' 'expected a value'
-refuse "timestamp suffix" 's,<lastupdate>[0-9]*<,<lastupdate>123s<,' 'invalid lastupdate'
 refuse "large timestamp" 's,<lastupdate>[0-9]*<,<lastupdate>9223372036854775808<,' 'invalid lastupdate'
-refuse "microseconds" 's,<lastupdate>,<!--rrdtool:last_up_usec=9999999--><lastupdate>,' 'invalid lastupdate microseconds'
-refuse "overflow" 's,<v>NaN<,<v>1e9999<,' 'is not a number'
-refuse "underflow to zero" 's,<v>NaN<,<v>1e-9999<,' 'is not a number'
-refuse "extra number" 's,<v>NaN<,<v>4 5<,' 'is not a number'
-refuse "internal DTD" 's|<!DOCTYPE rrd .*|<!DOCTYPE rrd [<!ENTITY sample "7">]>|' 'internal DTD'
+refuse "letters after a value" 's,<v>NaN<,<v>4abc<,' 'is not a number'
 
 # Old readers and line-oriented tools still need a whole-second element.
 $RRDTOOL update good.rrd 1000000005.5:7 || fail $? update

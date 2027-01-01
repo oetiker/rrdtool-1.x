@@ -238,7 +238,7 @@ endif
 endif
 
 script_tests += security-restore-zero-row-cnt security-restore-malformed-row
-script_tests += restore-unreadable-header
+script_tests += restore-unreadable-header restore-hand-edited
 EXTRA_DIST += security-restore-malformed-row.xml
 EXTRA_DIST += test_verify.py
 

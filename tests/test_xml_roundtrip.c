@@ -11,7 +11,17 @@
 
 static const rrd_value_t samples[] = {
     1.0 + DBL_EPSILON, -0.0, DBL_MAX, DBL_MIN, DBL_MIN * DBL_EPSILON,
-    INFINITY, -INFINITY, NAN
+    INFINITY, -INFINITY, NAN,
+    /* ten decimals are enough, or not, at small and large exponents */
+    0.1, 1.0 / 3, -2.5e30, 1e30 / 3, 1e40, 1e-20, 999999.99999995, 42.0
+};
+
+/* The same values as dump has to write them, in sample order. */
+static const char *const spelling[] = {
+    "<v>1.0000000000e-01</v>", "<v>3.3333333333333331e-01</v>",
+    "<v>-2.5000000000e+30</v>", "<v>3.3333333333333332e+29</v>",
+    "<v>1.0000000000e+40</v>", "<v>1.0000000000e-20</v>",
+    "<v>9.9999999999995006e+05</v>", "<v>4.2000000000e+01</v>"
 };
 
 #define ROWS (sizeof(samples) / sizeof(samples[0]))
@@ -62,6 +72,24 @@ static int read_archive(const char *path, time_t seconds, long usec,
     return ok;
 }
 
+/* Extra digits appear only where ten decimals would lose the value. */
+static int dump_spells(const char *path)
+{
+    char line[256];
+    size_t found = 0;
+    FILE *file = fopen(path, "r");
+
+    if (!file)
+        return 0;
+    while (found < sizeof(spelling) / sizeof(spelling[0]) &&
+           fgets(line, sizeof(line), file)) {
+        if (strstr(line, spelling[found]))
+            found++;
+    }
+    fclose(file);
+    return found == sizeof(spelling) / sizeof(spelling[0]);
+}
+
 static char *numeric_locale(void)
 {
     const char *names[] = {
@@ -93,9 +121,9 @@ static size_t reject_text(const void *data, size_t len, void *user)
 
 int main(void)
 {
-    const char *args[] = { "DS:a:GAUGE:60:U:U", "RRA:AVERAGE:0.5:1:8" };
+    const char *args[] = { "DS:a:GAUGE:60:U:U", "RRA:AVERAGE:0.5:1:16" };
     const char *computed[] = {
-        "DS:a:GAUGE:60:U:U", "DS:b:COMPUTE:a,2,*", "RRA:AVERAGE:0.5:1:8"
+        "DS:a:GAUGE:60:U:U", "DS:b:COMPUTE:a,2,*", "RRA:AVERAGE:0.5:1:16"
     };
     const char *targets[] = { "a", "U", "a,2,*" };
     const char *first[] = { "1700000005.5:10" };
@@ -126,6 +154,7 @@ int main(void)
         else
             CHECK(rrd_dump_opt_r(src, xml, header) == 0);
         CHECK(strcmp(setlocale(LC_NUMERIC, NULL), locale) == 0);
+        CHECK(dump_spells(xml));
         CHECK(rrd_restore(3, restore) == 0);
         CHECK(strcmp(setlocale(LC_NUMERIC, NULL), locale) == 0);
         CHECK(read_archive(dst, 1700000005, 500000, rows));

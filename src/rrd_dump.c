@@ -53,17 +53,61 @@
 extern char *tzname[2];
 #endif
 
+/* Whether "%.10e" identifies the value: 1 if it does, 0 if it does not,
+ * -1 if this test cannot tell and the text has to be parsed.
+ *
+ * Only the 11-digit decimal nearest to the value can read back as the
+ * value. Its digits are the value scaled by a power of ten and rounded to
+ * an integer. Digits below 2^53 and powers up to 10^22 are exact doubles,
+ * so scaling the digits back rounds once, as a correct parser does. */
+static int ten_decimals_suffice(
+    double value)
+{
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    static const double power[] = {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+        1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+    };
+    double    magnitude = fabs(value);
+    double    shift, digits;
+
+    if (magnitude == 0)
+        return 1;
+    shift = 10 - floor(log10(magnitude));
+    if (shift < -22 || shift > 22)
+        return -1;
+    digits = round(shift < 0 ? magnitude / power[(int) -shift]
+                   : magnitude * power[(int) shift]);
+    /* log10() may be one off next to a power of ten. */
+    if (digits < 1e10 || digits >= 1e11)
+        return -1;
+    return (shift < 0 ? digits * power[(int) -shift]
+            : digits / power[(int) shift]) == magnitude;
+#else
+    /* Intermediate results may carry extra precision here. */
+    (void) value;
+    return -1;
+#endif
+}
+
 /* Keep the traditional spelling when it represents the stored value.
  * Binary64 needs at most 17 significant decimal digits to round-trip. */
 static const char *xml_number(
     char *buffer,
     double value)
 {
+    int       enough;
+
     if (isnan(value))
         return "NaN";
-    g_ascii_formatd(buffer, G_ASCII_DTOSTR_BUF_SIZE, "%.10e", value);
-    if (g_ascii_strtod(buffer, NULL) != value)
-        g_ascii_formatd(buffer, G_ASCII_DTOSTR_BUF_SIZE, "%.16e", value);
+    /* Convert once where the answer is known, as a dump is mostly numbers. */
+    enough = isfinite(value) ? ten_decimals_suffice(value) : 1;
+    if (enough != 0) {
+        g_ascii_formatd(buffer, G_ASCII_DTOSTR_BUF_SIZE, "%.10e", value);
+        if (enough > 0 || g_ascii_strtod(buffer, NULL) == value)
+            return buffer;
+    }
+    g_ascii_formatd(buffer, G_ASCII_DTOSTR_BUF_SIZE, "%.16e", value);
     return buffer;
 }
 

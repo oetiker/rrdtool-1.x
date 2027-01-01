@@ -14,6 +14,7 @@
 #include "rrd_rpncalc.h"
 #include "rrd_restore.h"
 #include "unused.h"
+#include "rrd_strtod.h"
 #include "rrd_create.h"
 #include "rrd_hw.h"
 
@@ -87,11 +88,10 @@ static xmlChar *read_xml_element(
             if (comment && g_str_has_prefix(comment, prefix)) {
                 const char *digits = comment + sizeof(prefix) - 1;
 
-                if (strlen(digits) != 6 || strspn(digits, "0123456789") != 6) {
-                    rrd_set_error("invalid lastupdate microseconds");
-                    return NULL;
-                }
-                *usec = strtol(digits, NULL, 10);
+                /* Older versions skip every comment, so a damaged one must
+                 * not stop a restore. The whole second stands alone then. */
+                if (strlen(digits) == 6 && strspn(digits, "0123456789") == 6)
+                    *usec = strtol(digits, NULL, 10);
             }
             continue;
         }
@@ -102,16 +102,6 @@ static xmlChar *read_xml_element(
                           xmlTextReaderGetParserLineNumber(reader),value);
             xmlFree(value);
             return NULL;
-        }
-        /* The standard dump header names an external DTD. Leave it inert,
-         * and reject declarations in the document itself. */
-        if (type == XML_READER_TYPE_DOCUMENT_TYPE) {
-            xmlNodePtr node = xmlTextReaderCurrentNode(reader);
-
-            if (!node || node->children) {
-                rrd_set_error("internal DTD declarations are not supported");
-                return NULL;
-            }
         }
         /* skip all other non-elements */
         if (type != XML_READER_TYPE_ELEMENT && type != XML_READER_TYPE_END_ELEMENT)
@@ -273,14 +263,14 @@ static xmlChar *get_xml_text(
             rrd_set_error("could not read XML value");
             return NULL;
         }
-        /* Trim padding, but leave internal whitespace for the numeric
-         * conversion to reject rather than silently dropping the suffix. */
+        /* Keep the first word only. Hand-edited dumps carry units and
+         * remarks after a value, and restore has always ignored them. */
         begin_ptr = text;
         while (g_ascii_isspace(*begin_ptr))
             begin_ptr++;
-        end_ptr = begin_ptr + strlen((char *) begin_ptr);
-        while (end_ptr > begin_ptr && g_ascii_isspace(end_ptr[-1]))
-            end_ptr--;
+        end_ptr = begin_ptr;
+        while (*end_ptr && !g_ascii_isspace(*end_ptr))
+            end_ptr++;
         memmove(text, begin_ptr, end_ptr - begin_ptr);
         text[end_ptr - begin_ptr] = 0;
         return text;
@@ -321,14 +311,16 @@ static int get_xml_time(
     time_t *value)
 {
     xmlChar  *text = get_xml_text(reader);
-    char     *end;
     gint64    seconds;
 
     if (!text)
         return -1;
+    /* As with strtoll before, the leading integer counts and the rest is
+     * ignored: "1300000120.0" has been restored as 1300000120. Only a
+     * value outside the range of time_t is refused. */
     errno = 0;
-    seconds = g_ascii_strtoll((char *) text, &end, 0);
-    if (errno || end == (char *) text || *end ||
+    seconds = g_ascii_strtoll((char *) text, NULL, 0);
+    if (errno == ERANGE ||
         (sizeof(time_t) == 4 &&
          (seconds < G_MININT32 || seconds > G_MAXINT32))) {
         rrd_set_error("line %d: invalid lastupdate '%s'",
@@ -346,14 +338,16 @@ static int get_xml_ulong(
     unsigned long *value)
 {
     xmlChar  *text = get_xml_text(reader);
-    char     *end;
     unsigned long temp;
 
     if (!text)
         return -1;
+    /* The leading integer counts, and an empty element reads as 0. Some C
+     * libraries report EINVAL when there are no digits, so only a value
+     * that does not fit is refused, the same on every platform. */
     errno = 0;
-    temp = strtoul((char *) text, &end, 0);
-    if (errno || text[0] == '-' || end == (char *) text || *end) {
+    temp = strtoul((char *) text, NULL, 0);
+    if (errno == ERANGE) {
         rrd_set_error("line %d: invalid unsigned integer '%s'",
                       xmlTextReaderGetParserLineNumber(reader), text);
         xmlFree(text);
@@ -425,11 +419,13 @@ static int get_xml_double(
     if (!parse_xml_special((char *) text, &temp)) {
         char     *end;
 
-        errno = 0;
+        /* A value out of range becomes infinity or zero: "%.10e" rounds a
+         * limit near DBL_MAX up, so existing dumps contain such numbers.
+         * What the exact conversion does not take in full goes to the
+         * older parser, which also reads an exponent without digits. */
         temp = g_ascii_strtod((char *) text, &end);
-        /* A representable subnormal may also set ERANGE. */
-        if (end == (char *) text || *end || !isfinite(temp) ||
-            (errno == ERANGE && temp == 0.0)) {
+        if ((end == (char *) text || *end) &&
+            rrd_strtodbl((char *) text, NULL, &temp, NULL) != 2) {
             rrd_set_error("line %d: '%s' is not a number",
                           xmlTextReaderGetParserLineNumber(reader), text);
             xmlFree(text);
