@@ -12,6 +12,8 @@
 /mock-rados-bounds
 /fetch-empty-security
 /restore-text
+/write-failures
+/update-close
 /.libs/
 /graph-security
 /rpn-failures
