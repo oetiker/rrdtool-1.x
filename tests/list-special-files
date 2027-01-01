@@ -78,6 +78,20 @@ check "list of one file with two .rrd in its name" "c.rrd.rrd" \
 check "list of one file in a directory with .rrd in its name" "a.rrd" \
 	$RRDTOOL list "$W/x.rrd.d/a.rrd"
 
+# A wildcard showed every name that matched, also other files.
+mkdir "$W/wild" "$W/wild/dir" "$W/wild/dir.rrd" && cp "$B/a.rrd" "$W/wild/" &&
+	touch "$W/wild/notes.txt" && mkfifo "$W/wild/fifo.rrd" &&
+	ln -s "$B/sub/b.rrd" "$W/wild/link.rrd" && ln -s nowhere "$W/wild/broken.rrd"
+report "create files for the wildcard"
+check "list with * shows only directories and RRD files" "a.rrd
+dir
+dir.rrd
+link.rrd" $RRDTOOL list "$W/wild/*"
+check "list with ? shows only RRD files" "a.rrd" $RRDTOOL list "$W/wild/?.rrd"
+out=$($RRDTOOL list "$W/wild/n*" 2>&1)
+echo "$out" | grep -q "No such file or directory" && ! echo "$out" | grep -q notes
+report -s $? "list with a wildcard that matches only other files says so ($out)"
+
 make_sock_dir
 SOCK=unix:$RRDTEST_SOCKDIR/`basename $0`.sock
 $RRDCACHED -p "$PIDFILE" -l "$SOCK" -b "$B" -B

@@ -25,6 +25,11 @@ path.
 
 The path (starting with '/') with '/' being the rrdcached base_dir.
 
+The last part may contain the wildcards C<*> and C<?>, if neither B<--daemon>
+nor B<--recursive> is used. The list then shows the matching rrd files and
+directories, but no other files. Quote the path to keep the shell from
+expanding the wildcards.
+
 =item B<--daemon>|B<-d> I<address>
 
 Address of the L<rrdcached> daemon. If not specified, the
