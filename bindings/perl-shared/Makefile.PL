@@ -72,12 +72,13 @@ if (($Config{'osname'} eq 'MSWin32' && $ENV{'OSTYPE'} eq '')) {
 } else {
 	# standalone build: use pkg-config to find system-installed librrd
 	my $pkg_config = $ENV{PKG_CONFIG} || 'pkg-config';
+	my $hint = "Try: brew install rrdtool (macOS) or apt install librrd-dev (Debian/Ubuntu)\n";
 	my $flags = sub {
 		my ($option) = @_;
 		open my $pc, '-|', $pkg_config, $option, 'librrd'
-			or die "Cannot run $pkg_config: $!\n";
+			or die "Cannot run $pkg_config: $!\n$hint";
 		my $line = <$pc>;
-		close $pc or die "$pkg_config $option librrd failed\n";
+		close $pc or die "$pkg_config $option librrd failed\n$hint";
 		# System include directories can give an empty --cflags result.
 		return '' unless defined $line;
 		chomp $line;

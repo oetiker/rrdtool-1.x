@@ -36,9 +36,14 @@ jobs:
             python3-dev python3-setuptools python3-wheel python3-pip \
             ruby-dev libperl-dev lua5.4 liblua5.4-dev
 
-      - name: Build with prefix-local bindings
+      # needs the tree before it is configured
+      - name: Link a program statically through pkg-config
         run: |
           ./bootstrap
+          JOBS=2 sh conftools/check-static-pkg-config.sh
+
+      - name: Build with prefix-local bindings
+        run: |
           ./configure --prefix="$RUNNER_TEMP/rrd" --disable-ruby-site-install --disable-lua --disable-tcl
           make -j2
 
