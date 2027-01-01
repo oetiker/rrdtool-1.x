@@ -1,0 +1,243 @@
+#!/bin/bash
+
+# rrdtool create, update and tune take their numbers, durations, times and
+# options in more spellings than the manual pages show.  Scripts use them,
+# so each one has to keep working and to keep its result.  RRDtool 1.11.0
+# gives the same results.
+
+. "$(dirname "$0")/functions"
+
+# the checks look at the file itself, which these runs keep elsewhere
+exit_if_cached_running 77 "SKIP: needs local files"
+
+# check every form, not just up to the first failure
+CONTINUE=yes
+
+B=$BUILDDIR/$(basename "$0")
+START=1300000000
+DS=DS:a:GAUGE:120:0:100
+RRA=RRA:AVERAGE:0.5:1:10
+
+# value KEY: the value of KEY in rrdtool info; Windows prints e+003 for e+03
+value() {
+	$RRDTOOL info "$B.rrd" | tr -d '\r' |
+		awk -F' = ' -v key="$1" '$1 == key { print $2 }' |
+		sed 's/e\([-+]\)0\([0-9][0-9]\)$/e\1\2/'
+}
+
+# stores WHAT KEY VALUE: the file made by the last command has KEY = VALUE
+stores() {
+	local got
+	got=$(value "$2")
+	[ "$got" = "$3" ]
+	report -s $? "$1: $2 = $3 (got '$got', $(cat "$B.out"))"
+}
+
+# create WHAT KEY VALUE ARGUMENT...
+create() {
+	local what="create $1" key=$2 want=$3
+	shift 3
+	rm -f "$B.rrd"
+	$RRDTOOL create "$B.rrd" "$@" > "$B.out" 2>&1
+	stores "$what" "$key" "$want"
+}
+
+# tune WHAT KEY VALUE ARGUMENT...: on a fresh copy of the updated file
+tune() {
+	local what="tune $1" key=$2 want=$3
+	shift 3
+	cp "$B-base.rrd" "$B.rrd"
+	$RRDTOOL tune "$B.rrd" "$@" > "$B.out" 2>&1
+	stores "$what" "$key" "$want"
+}
+
+# state: the header and the stored rows, without the text of the values as
+# given
+state() {
+	$RRDTOOL dump "$B.rrd" | tr -d '\r' | grep -v '<last_ds>'
+}
+
+# update WHAT ARGUMENT... = ARGUMENT...: both lists of arguments leave the
+# file in the same state, which is not the state before.  The second list is
+# the plain spelling.
+update() {
+	local what="update $1" first=()
+	shift
+	while [ "$1" != "=" ]; do
+		first+=("$1")
+		shift
+	done
+	shift
+	cp "$B-base.rrd" "$B.rrd"
+	$RRDTOOL update "$B.rrd" "$@" > "$B.out" 2>&1 || fail $? "$what: plain form"
+	state > "$B-want.out"
+	cp "$B-base.rrd" "$B.rrd"
+	state | cmp -s - "$B-want.out" && fail 1 "$what: plain form changed nothing"
+	$RRDTOOL update "$B.rrd" "${first[@]}" > "$B.out" 2>&1 &&
+		state > "$B-got.out" && cmp -s "$B-want.out" "$B-got.out"
+	report -s $? "$what gives the same as $* ($(cat "$B.out"))"
+}
+
+# create: durations for the step, the heartbeat and the RRA
+create "without a step" step 300 --start $START $DS $RRA
+create "--step 90s" step 90 --start $START --step 90s $DS $RRA
+create "--step 1m" step 60 --start $START --step 1m $DS $RRA
+create "--step 2m" step 120 --start $START --step 2m $DS $RRA
+create "--step 1h" step 3600 --start $START --step 1h $DS $RRA
+create "--step 1d" step 86400 --start $START --step 1d $DS $RRA
+create "--step 1w" step 604800 --start $START --step 1w $DS $RRA
+create "--step 1M" step 2678400 --start $START --step 1M $DS $RRA
+create "--step 1y" step 31622400 --start $START --step 1y $DS $RRA
+create "--step 074" step 74 --start $START --step 074 $DS $RRA
+create "heartbeat 2m" 'ds[a].minimal_heartbeat' 120 \
+	--start $START --step 60 DS:a:GAUGE:2m:0:100 $RRA
+create "heartbeat 1h" 'ds[a].minimal_heartbeat' 3600 \
+	--start $START --step 60 DS:a:GAUGE:1h:0:100 $RRA
+create "RRA steps 5m" 'rra[0].pdp_per_row' 5 \
+	--start $START --step 60 $DS RRA:AVERAGE:0.5:5m:1d
+create "RRA rows 1d" 'rra[0].rows' 288 \
+	--start $START --step 60 $DS RRA:AVERAGE:0.5:5m:1d
+create "RRA rows 1h" 'rra[0].rows' 60 \
+	--start $START --step 60 $DS RRA:AVERAGE:0.5:1m:1h
+
+# create: options
+create "-s60" step 60 -b$START -s60 $DS $RRA
+create "--step=60" step 60 --start=$START --step=60 $DS $RRA
+create "--step twice" step 120 --step 60 --step 120 --start $START $DS $RRA
+create "-b" last_update $START -b $START -s 60 $DS $RRA
+create "--start with a space" last_update $START --start " $START" $DS $RRA
+create "-- before the data sources" step 60 --start $START --step 60 -- $DS $RRA
+
+# create: numbers for the limits and the xfiles factor
+while read -r number want; do
+	create "minimum '$number'" 'ds[a].min' "$want" \
+		--start $START --step 60 "DS:a:GAUGE:120:$number:U" $RRA
+	create "maximum '$number'" 'ds[a].max' "$want" \
+		--start $START --step 60 "DS:a:GAUGE:120:U:$number" $RRA
+done << EOF
+5 5.0000000000e+00
++5 5.0000000000e+00
+-5 -5.0000000000e+00
+5. 5.0000000000e+00
+5.0 5.0000000000e+00
+.5 5.0000000000e-01
+010 1.0000000000e+01
+1e3 1.0000000000e+03
+1E3 1.0000000000e+03
+1e-3 1.0000000000e-03
+U NaN
+nan NaN
+NaN NaN
+inf inf
+-inf -inf
+INF inf
+infinity inf
+EOF
+create "minimum ' 5'" 'ds[a].min' 5.0000000000e+00 \
+	--start $START --step 60 "DS:a:GAUGE:120: 5:U" $RRA
+create "xff .5" 'rra[0].xff' 5.0000000000e-01 \
+	--start $START --step 60 $DS RRA:AVERAGE:.5:1:10
+create "xff 1e-3" 'rra[0].xff' 1.0000000000e-03 \
+	--start $START --step 60 $DS RRA:AVERAGE:1e-3:1:10
+create "xff 0" 'rra[0].xff' 0.0000000000e+00 \
+	--start $START --step 60 $DS RRA:AVERAGE:0:1:10
+
+# create: names, types and COMPUTE programs
+for name in A a1 1a _a a-b a_b aaaaaaaaaaaaaaaaaaa; do
+	create "name $name" "ds[$name].index" 0 \
+		--start $START --step 60 DS:$name:GAUGE:120:0:100 $RRA
+done
+for type in COUNTER DERIVE ABSOLUTE DCOUNTER DDERIVE; do
+	create "type $type" 'ds[a].type' "\"$type\"" \
+		--start $START --step 60 DS:a:$type:120:0:100 $RRA
+done
+create "COMPUTE a,+5,*" 'ds[d].cdef' '"a,5,*"' \
+	--start $START --step 60 $DS 'DS:d:COMPUTE:a,+5,*' $RRA
+create "COMPUTE a,5.,*" 'ds[d].cdef' '"a,5,*"' \
+	--start $START --step 60 $DS 'DS:d:COMPUTE:a,5.,*' $RRA
+create "COMPUTE a,2,/,1e3,*" 'ds[d].cdef' '"a,2,/,1000,*"' \
+	--start $START --step 60 $DS 'DS:d:COMPUTE:a,2,/,1e3,*' $RRA
+
+# the file for update and tune
+rm -f "$B-base.rrd"
+$RRDTOOL create "$B-base.rrd" --start $START --step 60 \
+	DS:a:GAUGE:120:-100000:100000 DS:c:COUNTER:120:U:U \
+	RRA:AVERAGE:0.5:1:10 RRA:MAX:0.5:5:10 || fail $? "create the base"
+$RRDTOOL update "$B-base.rrd" 1300000060:1:100 1300000120:2:200 ||
+	fail $? "update the base"
+
+# update: times
+update "time before @" 1300000180@5:300 = 1300000180:5:300
+update "time with six decimals" 1300000180.500000:5:300 = 1300000180.5:5:300
+stores "update at half a second counts the half" 'ds[a].value' 2.0250000000e+02
+
+# update: values
+update "value +5" 1300000180:+5:300 = 1300000180:5:300
+update "value 5." 1300000180:5.:300 = 1300000180:5:300
+update "value 5.0" 1300000180:5.0:300 = 1300000180:5:300
+update "value after a space" "1300000180: 5:300" = 1300000180:5:300
+update "value .5" 1300000180:.5:300 = 1300000180:0.5:300
+update "value 1e3" 1300000180:1e3:300 = 1300000180:1000:300
+update "value 1e-3" 1300000180:1e-3:300 = 1300000180:0.001:300
+
+# update: templates and options
+update "-t a" -t a 1300000180:5 = 1300000180:5:U
+update "-t c:a" -t c:a 1300000180:300:5 = 1300000180:5:300
+update "--template c:a" --template c:a 1300000180:300:5 = 1300000180:5:300
+update "--template=c:a" --template=c:a 1300000180:300:5 = 1300000180:5:300
+update "--" -- 1300000180:5:300 = 1300000180:5:300
+update "-L none" -L none 1300000180:5:300 = 1300000180:5:300
+update "-L block" -L block 1300000180:5:300 = 1300000180:5:300
+update "--locking try" --locking try 1300000180:5:300 = 1300000180:5:300
+update "-s with an old and a new time" \
+	-s 1300000060:5:300 1300000180:5:300 = 1300000180:5:300
+update "--skip-past-updates" \
+	--skip-past-updates 1300000060:5:300 1300000180:5:300 = 1300000180:5:300
+
+# two times in one call give the same as two calls
+cp "$B-base.rrd" "$B.rrd"
+$RRDTOOL update "$B.rrd" 1300000180:5:300 > "$B.out" 2>&1 &&
+	$RRDTOOL update "$B.rrd" 1300000240:6:400 >> "$B.out" 2>&1 ||
+	fail $? "update in two calls"
+state > "$B-want.out"
+stores "update in two calls" last_update 1300000240
+cp "$B-base.rrd" "$B.rrd"
+$RRDTOOL update "$B.rrd" 1300000180:5:300 1300000240:6:400 > "$B.out" 2>&1 &&
+	state > "$B-got.out" && cmp -s "$B-want.out" "$B-got.out"
+report -s $? "update with two times gives the same as two calls ($(cat "$B.out"))"
+
+# tune: options
+tune "--heartbeat" 'ds[a].minimal_heartbeat' 600 --heartbeat a:600
+tune "-h" 'ds[a].minimal_heartbeat' 600 -h a:600
+tune "-ha:600" 'ds[a].minimal_heartbeat' 600 -ha:600
+tune "--heartbeat=a:600" 'ds[a].minimal_heartbeat' 600 --heartbeat=a:600
+tune "heartbeat +60" 'ds[a].minimal_heartbeat' 60 --heartbeat a:+60
+tune "heartbeat after a space" 'ds[a].minimal_heartbeat' 60 --heartbeat "a: 60"
+tune "two data sources" 'ds[c].minimal_heartbeat' 700 -h a:600 -h c:700
+tune "heartbeat and minimum" 'ds[a].min' 1.0000000000e+00 -h a:600 -i a:1
+
+# tune: numbers for the limits
+while read -r number want; do
+	tune "minimum '$number'" 'ds[a].min' "$want" --minimum "a:$number"
+	tune "maximum '$number'" 'ds[a].max' "$want" --maximum "a:$number"
+done << EOF
+5 5.0000000000e+00
++5 5.0000000000e+00
+-5 -5.0000000000e+00
+5. 5.0000000000e+00
+5.0 5.0000000000e+00
+.5 5.0000000000e-01
+010 1.0000000000e+01
+1e3 1.0000000000e+03
+1e-3 1.0000000000e-03
+U NaN
+EOF
+
+# tune: type and name
+tune "type COUNTER" 'ds[a].type' '"COUNTER"' --data-source-type a:COUNTER
+tune "type of a counter" 'ds[c].type' '"GAUGE"' -d c:GAUGE
+tune "new name" 'ds[b].index' 0 --data-source-rename a:b
+tune "new name with -r" 'ds[b].index' 0 -r a:b
+
+rm -f "$B.rrd" "$B-base.rrd" "$B.out" "$B-want.out" "$B-got.out"
+exit $(( FAILURES > 0 ))
