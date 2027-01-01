@@ -208,6 +208,8 @@ EOF
         if (cd "$W/ps" && FAIL_QUERY=$query PKG_CONFIG="$W/target-pkg-config" perl Makefile.PL >configure.out 2>&1); then
             fail "standalone Perl accepted a failed $query query"
         fi
+        grep -q 'apt install librrd-dev' "$W/ps/configure.out" \
+            || { cat "$W/ps/configure.out"; fail "standalone Perl does not say how to get librrd"; }
     done
     (cd "$W/ps" && PKG_CONFIG="$W/target-pkg-config" perl Makefile.PL >make.out 2>&1 \
         && make >>make.out 2>&1) || { cat "$W/ps/make.out"; fail "standalone perl build"; }
