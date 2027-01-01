@@ -42,9 +42,9 @@
  *
  *****************************************************************************/
 #include "rrd_tool.h"
+#include <glib.h>
 #include "rrd_rpncalc.h"
 #include "rrd_client.h"
-#include "rrd_snprintf.h"
 
 #include "compat-cloexec.h"
 
@@ -52,6 +52,97 @@
 #if !(defined(NETWARE) || defined(_WIN32))
 extern char *tzname[2];
 #endif
+
+/* Whether "%.10e" identifies the value: 1 if it does, 0 if it does not,
+ * -1 if this test cannot tell and the text has to be parsed.
+ *
+ * Only the 11-digit decimal nearest to the value can read back as the
+ * value. Its digits are the value scaled by a power of ten and rounded to
+ * an integer. Digits below 2^53 and powers up to 10^22 are exact doubles,
+ * so scaling the digits back rounds once, as a correct parser does. */
+static int ten_decimals_suffice(
+    double value)
+{
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    static const double power[] = {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+        1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+    };
+    double    magnitude = fabs(value);
+    double    shift, digits;
+
+    if (magnitude == 0)
+        return 1;
+    shift = 10 - floor(log10(magnitude));
+    if (shift < -22 || shift > 22)
+        return -1;
+    digits = round(shift < 0 ? magnitude / power[(int) -shift]
+                   : magnitude * power[(int) shift]);
+    /* log10() may be one off next to a power of ten. */
+    if (digits < 1e10 || digits >= 1e11)
+        return -1;
+    return (shift < 0 ? digits * power[(int) -shift]
+            : digits / power[(int) shift]) == magnitude;
+#else
+    /* Intermediate results may carry extra precision here. */
+    (void) value;
+    return -1;
+#endif
+}
+
+/* Keep the traditional spelling when it represents the stored value.
+ * Binary64 needs at most 17 significant decimal digits to round-trip. */
+static const char *xml_number(
+    char *buffer,
+    double value)
+{
+    int       enough;
+
+    if (isnan(value))
+        return "NaN";
+    /* Convert once where the answer is known, as a dump is mostly numbers. */
+    enough = isfinite(value) ? ten_decimals_suffice(value) : 1;
+    if (enough != 0) {
+        g_ascii_formatd(buffer, G_ASCII_DTOSTR_BUF_SIZE, "%.10e", value);
+        if (enough > 0 || g_ascii_strtod(buffer, NULL) == value)
+            return buffer;
+    }
+    g_ascii_formatd(buffer, G_ASCII_DTOSTR_BUF_SIZE, "%.16e", value);
+    return buffer;
+}
+
+/* Escape element contents separately from the surrounding markup. A
+ * COMPUTE expression need not fit the fixed-size formatting buffer. */
+static int xml_text(
+    rrd_output_callback_t cb,
+    void *user,
+    const char *text)
+{
+    char     *escaped = g_markup_escape_text(text, -1);
+    size_t    length = strlen(escaped);
+    size_t    written = cb(escaped, length, user);
+
+    g_free(escaped);
+    return written == length ? 0 : -1;
+}
+
+static const char *xml_date(
+    char *buffer,
+    size_t size,
+    time_t when)
+{
+    struct tm tm;
+
+    /* A timestamp may be outside the local calendar's supported range.
+     * The numeric timestamp is authoritative, the comment is optional. */
+#ifdef _MSC_VER
+    if (when < 0 || localtime_s(&tm, &when) != 0)
+#else
+    if (!localtime_r(&when, &tm))
+#endif
+        return "";
+    return strftime(buffer, size, "%Y-%m-%d %H:%M:%S %z", &tm) ? buffer : "";
+}
 
 int rrd_dump_cb_r(
     const char *filename,
@@ -61,13 +152,14 @@ int rrd_dump_cb_r(
 {
     unsigned int i, ii, ix, iii = 0;
     time_t    now;
-    char      somestring[255];
+    char      date[128];
+    char      number[G_ASCII_DTOSTR_BUF_SIZE];
+    char     *cdef = NULL;
     rrd_value_t my_cdp;
     off_t     rra_base, rra_start, rra_next;
     rrd_file_t *rrd_file;
     rrd_t     rrd;
     rrd_value_t value;
-    struct tm tm;
 
 //These two macros are local defines to clean up visible code from its redundancy
 //and make it easier to read.
@@ -80,8 +172,10 @@ int rrd_dump_cb_r(
     } while (0);
 #define CB_FMTS(...) do {                                       \
     char buffer[256];                                           \
-    rrd_snprintf (buffer, sizeof(buffer), __VA_ARGS__);         \
-    CB_PUTS (buffer);                                           \
+    int len = g_snprintf(buffer, sizeof(buffer), __VA_ARGS__);  \
+    if (len < 0 || (size_t) len >= sizeof(buffer) ||            \
+        cb(buffer, (size_t) len, user) != (size_t) len)         \
+        goto err_out;                                           \
     } while (0)
 //These macros are to be undefined at the end of this function
 
@@ -125,25 +219,20 @@ int rrd_dump_cb_r(
     CB_FMTS("\t<step>%lu</step> <!-- Seconds -->\n",
         rrd.stat_head->pdp_step);
 
-#ifdef HAVE_STRFTIME
-    localtime_r(&rrd.live_head->last_up, &tm);
-    strftime(somestring, 255, "%Y-%m-%d %H:%M:%S %z", &tm);
-#else
-# error "Need strftime"
-#endif
-#if defined (_MSC_VER) && (_M_IX86)
-/* Otherwise (null) will be written to %s when compiling for 32-bit using MSVC */
-/* works for both, with or without _USE_32BIT_TIME_T */
-    CB_FMTS("\t<lastupdate>%ld</lastupdate> <!-- %s -->\n\n",
-        (long int) rrd.live_head->last_up, somestring);
-#else
-    CB_FMTS("\t<lastupdate>%lld</lastupdate> <!-- %s -->\n\n",
-        (long long int) rrd.live_head->last_up, somestring);
-#endif
+    /* Keep the integer element intact for older readers and scripts. */
+    if (rrd.live_head->last_up_usec)
+        CB_FMTS("\t<!--rrdtool:last_up_usec=%06ld-->\n",
+                rrd.live_head->last_up_usec);
+    CB_FMTS("\t<lastupdate>%" G_GINT64_FORMAT "</lastupdate> <!-- %s -->\n\n",
+            (gint64) rrd.live_head->last_up,
+            xml_date(date, sizeof(date), rrd.live_head->last_up));
     for (i = 0; i < rrd.stat_head->ds_cnt; i++) {
         CB_PUTS("\t<ds>\n");
 
-        CB_FMTS("\t\t<name> %s </name>\n", rrd.ds_def[i].ds_nam);
+        CB_PUTS("\t\t<name> ");
+        if (xml_text(cb, user, rrd.ds_def[i].ds_nam) != 0)
+            goto err_out;
+        CB_PUTS(" </name>\n");
 
         CB_FMTS("\t\t<type> %s </type>\n", rrd.ds_def[i].dst);
 
@@ -151,44 +240,30 @@ int rrd_dump_cb_r(
             CB_FMTS("\t\t<minimal_heartbeat>%lu</minimal_heartbeat>\n",
                     rrd.ds_def[i].par[DS_mrhb_cnt].u_cnt);
 
-            if (isnan(rrd.ds_def[i].par[DS_min_val].u_val)) {
-                CB_PUTS("\t\t<min>NaN</min>\n");
-            } else {
-                CB_FMTS("\t\t<min>%0.10e</min>\n",
-                    rrd.ds_def[i].par[DS_min_val].u_val);
-            }
+            CB_FMTS("\t\t<min>%s</min>\n",
+                    xml_number(number, rrd.ds_def[i].par[DS_min_val].u_val));
             
-            if (isnan(rrd.ds_def[i].par[DS_max_val].u_val)) {
-                CB_PUTS("\t\t<max>NaN</max>\n");
-            } else {
-                CB_FMTS("\t\t<max>%0.10e</max>\n",
-                    rrd.ds_def[i].par[DS_max_val].u_val);
-            }
+            CB_FMTS("\t\t<max>%s</max>\n",
+                    xml_number(number, rrd.ds_def[i].par[DS_max_val].u_val));
         } else {        /* DST_CDEF */
-            char     *str = NULL;
-
-            rpn_compact2str((rpn_cdefds_t *) &(rrd.ds_def[i].par[DS_cdef]),
-                rrd.ds_def, rrd.stat_head->ds_cnt, &str);
-
-            //Splitting into 3 writes to avoid allocating memory
-            //This is better compared to snprintf as str may be of arbitrary size
+            rpn_compact2str((rpn_cdefds_t *) &rrd.ds_def[i].par[DS_cdef],
+                            rrd.ds_def, rrd.stat_head->ds_cnt, &cdef);
             CB_PUTS("\t\t<cdef> ");
-            CB_PUTS(str);
+            if (!cdef || xml_text(cb, user, cdef) != 0)
+                goto err_out;
+            free(cdef);
+            cdef = NULL;
             CB_PUTS(" </cdef>\n");
-
-            free(str);
         }
 
         CB_PUTS("\n\t\t<!-- PDP Status -->\n");
-        CB_FMTS("\t\t<last_ds>%s</last_ds>\n",
-            rrd.pdp_prep[i].last_ds);
+        CB_PUTS("\t\t<last_ds>");
+        if (xml_text(cb, user, rrd.pdp_prep[i].last_ds) != 0)
+            goto err_out;
+        CB_PUTS("</last_ds>\n");
 
-        if (isnan(rrd.pdp_prep[i].scratch[PDP_val].u_val)) {
-            CB_PUTS("\t\t<value>NaN</value>\n");
-        } else {
-            CB_FMTS("\t\t<value>%0.10e</value>\n",
-                rrd.pdp_prep[i].scratch[PDP_val].u_val);
-        }
+        CB_FMTS("\t\t<value>%s</value>\n",
+                xml_number(number, rrd.pdp_prep[i].scratch[PDP_val].u_val));
 
         CB_FMTS("\t\t<unknown_sec> %lu </unknown_sec>\n",
             rrd.pdp_prep[i].scratch[PDP_unkn_sec_cnt].u_cnt);
@@ -230,37 +305,37 @@ int rrd_dump_cb_r(
         switch (rrd_cf_conv(rrd.rra_def[i].cf_nam)) {
         case CF_HWPREDICT:
         case CF_MHWPREDICT:
-            CB_FMTS("\t\t<hw_alpha>%0.10e</hw_alpha>\n",
-                rrd.rra_def[i].par[RRA_hw_alpha].u_val);
+            CB_FMTS("\t\t<hw_alpha>%s</hw_alpha>\n",
+                    xml_number(number, rrd.rra_def[i].par[RRA_hw_alpha].u_val));
 
-            CB_FMTS("\t\t<hw_beta>%0.10e</hw_beta>\n",
-                rrd.rra_def[i].par[RRA_hw_beta].u_val);
+            CB_FMTS("\t\t<hw_beta>%s</hw_beta>\n",
+                    xml_number(number, rrd.rra_def[i].par[RRA_hw_beta].u_val));
 
             CB_FMTS("\t\t<dependent_rra_idx>%lu</dependent_rra_idx>\n",
                 rrd.rra_def[i].par[RRA_dependent_rra_idx].u_cnt);
             break;
         case CF_SEASONAL:
         case CF_DEVSEASONAL:
-            CB_FMTS("\t\t<seasonal_gamma>%0.10e</seasonal_gamma>\n",
-                rrd.rra_def[i].par[RRA_seasonal_gamma].u_val);
+            CB_FMTS("\t\t<seasonal_gamma>%s</seasonal_gamma>\n",
+                    xml_number(number, rrd.rra_def[i].par[RRA_seasonal_gamma].u_val));
 
             CB_FMTS("\t\t<seasonal_smooth_idx>%lu</seasonal_smooth_idx>\n",
                 rrd.rra_def[i].par[RRA_seasonal_smooth_idx].u_cnt);
 
             if (atoi(rrd.stat_head->version) >= 4) {
-                CB_FMTS("\t\t<smoothing_window>%0.10e</smoothing_window>\n",
-                    rrd.rra_def[i].par[RRA_seasonal_smoothing_window].u_val);
+                CB_FMTS("\t\t<smoothing_window>%s</smoothing_window>\n",
+                        xml_number(number, rrd.rra_def[i].par[RRA_seasonal_smoothing_window].u_val));
             }
 
             CB_FMTS("\t\t<dependent_rra_idx>%lu</dependent_rra_idx>\n",
                 rrd.rra_def[i].par[RRA_dependent_rra_idx].u_cnt);
             break;
         case CF_FAILURES:
-            CB_FMTS("\t\t<delta_pos>%0.10e</delta_pos>\n",
-                rrd.rra_def[i].par[RRA_delta_pos].u_val);
+            CB_FMTS("\t\t<delta_pos>%s</delta_pos>\n",
+                    xml_number(number, rrd.rra_def[i].par[RRA_delta_pos].u_val));
 
-            CB_FMTS("\t\t<delta_neg>%0.10e</delta_neg>\n",
-                rrd.rra_def[i].par[RRA_delta_neg].u_val);
+            CB_FMTS("\t\t<delta_neg>%s</delta_neg>\n",
+                    xml_number(number, rrd.rra_def[i].par[RRA_delta_neg].u_val));
 
             CB_FMTS("\t\t<window_len>%lu</window_len>\n",
                 rrd.rra_def[i].par[RRA_window_len].u_cnt);
@@ -278,8 +353,8 @@ int rrd_dump_cb_r(
         case CF_MINIMUM:
         case CF_LAST:
         default:
-            CB_FMTS("\t\t<xff>%0.10e</xff>\n",
-                rrd.rra_def[i].par[RRA_cdp_xff_val].u_val);
+            CB_FMTS("\t\t<xff>%s</xff>\n",
+                    xml_number(number, rrd.rra_def[i].par[RRA_cdp_xff_val].u_val));
             break;
         }
 
@@ -297,54 +372,36 @@ int rrd_dump_cb_r(
              * However, they can be useful for diagnostic purposes, so are included here. */
             value = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                 scratch[CDP_primary_val].u_val;
-            if (isnan(value)) {
-                CB_PUTS("\t\t\t<primary_value>NaN</primary_value>\n");
-            } else {
-                CB_FMTS("\t\t\t<primary_value>%0.10e</primary_value>\n", value);
-            }
+            CB_FMTS("\t\t\t<primary_value>%s</primary_value>\n",
+                    xml_number(number, value));
 
             value = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                 scratch[CDP_secondary_val].u_val;
-            if (isnan(value)) {
-                CB_PUTS("\t\t\t<secondary_value>NaN</secondary_value>\n");
-            } else {
-                CB_FMTS("\t\t\t<secondary_value>%0.10e</secondary_value>\n", value);
-            }
+            CB_FMTS("\t\t\t<secondary_value>%s</secondary_value>\n",
+                    xml_number(number, value));
 
             switch (rrd_cf_conv(rrd.rra_def[i].cf_nam)) {
             case CF_HWPREDICT:
             case CF_MHWPREDICT:
                 value = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                     scratch[CDP_hw_intercept].u_val;
-                if (isnan(value)) {
-                    CB_PUTS("\t\t\t<intercept>NaN</intercept>\n");
-                } else {
-                    CB_FMTS("\t\t\t<intercept>%0.10e</intercept>\n", value);
-                }
+                CB_FMTS("\t\t\t<intercept>%s</intercept>\n",
+                        xml_number(number, value));
 
                 value = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                     scratch[CDP_hw_last_intercept].u_val;
-                if (isnan(value)) {
-                    CB_PUTS("\t\t\t<last_intercept>NaN</last_intercept>\n");
-                } else {
-                    CB_FMTS("\t\t\t<last_intercept>%0.10e</last_intercept>\n", value);
-                }
+                CB_FMTS("\t\t\t<last_intercept>%s</last_intercept>\n",
+                        xml_number(number, value));
 
                 value = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                     scratch[CDP_hw_slope].u_val;
-                if (isnan(value)) {
-                    CB_PUTS("\t\t\t<slope>NaN</slope>\n");
-                } else {
-                    CB_FMTS("\t\t\t<slope>%0.10e</slope>\n", value);
-                }
+                CB_FMTS("\t\t\t<slope>%s</slope>\n",
+                        xml_number(number, value));
 
                 value = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                     scratch[CDP_hw_last_slope].u_val;
-                if (isnan(value)) {
-                    CB_PUTS("\t\t\t<last_slope>NaN</last_slope>\n");
-                } else {
-                    CB_FMTS("\t\t\t<last_slope>%0.10e</last_slope>\n", value);
-                }
+                CB_FMTS("\t\t\t<last_slope>%s</last_slope>\n",
+                        xml_number(number, value));
 
                 ivalue = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                     scratch[CDP_null_count].u_cnt;
@@ -358,19 +415,13 @@ int rrd_dump_cb_r(
             case CF_DEVSEASONAL:
                 value = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                     scratch[CDP_hw_seasonal].u_val;
-                if (isnan(value)) {
-                    CB_PUTS("\t\t\t<seasonal>NaN</seasonal>\n");
-                } else {
-                    CB_FMTS("\t\t\t<seasonal>%0.10e</seasonal>\n", value);
-                }
+                CB_FMTS("\t\t\t<seasonal>%s</seasonal>\n",
+                        xml_number(number, value));
 
                 value = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                     scratch[CDP_hw_last_seasonal].u_val;
-                if (isnan(value)) {
-                    CB_PUTS("\t\t\t<last_seasonal>NaN</last_seasonal>\n");
-                } else {
-                    CB_FMTS("\t\t\t<last_seasonal>%0.10e</last_seasonal>\n", value);
-                }
+                CB_FMTS("\t\t\t<last_seasonal>%s</last_seasonal>\n",
+                        xml_number(number, value));
 
                 ivalue = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
                     scratch[CDP_init_seasonal].u_cnt;
@@ -413,11 +464,8 @@ int rrd_dump_cb_r(
             case CF_LAST:
             default:
                 value = rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].scratch[CDP_val].u_val;
-                if (isnan(value)) {
-                    CB_PUTS("\t\t\t<value>NaN</value>\n");
-                } else {
-                    CB_FMTS("\t\t\t<value>%0.10e</value>\n", value);
-                }
+                CB_FMTS("\t\t\t<value>%s</value>\n",
+                        xml_number(number, value));
 
                 CB_FMTS("\t\t\t<unknown_datapoints>%lu</unknown_datapoints>\n",
                     rrd.cdp_prep[i * rrd.stat_head->ds_cnt + ii].
@@ -448,20 +496,12 @@ int rrd_dump_cb_r(
                             * (long long) rrd.stat_head->pdp_step);
 
             timer++;
-#ifdef HAVE_STRFTIME
-            localtime_r(&now, &tm);
-            strftime(somestring, 255, "%Y-%m-%d %H:%M:%S %z", &tm);
-#else
-# error "Need strftime"
-#endif
-            CB_FMTS("\t\t\t<!-- %s / %lld --> <row>",  somestring, (long long int) now);
+            CB_FMTS("\t\t\t<!-- %s / %" G_GINT64_FORMAT " --> <row>",
+                    xml_date(date, sizeof(date), now), (gint64) now);
             for (iii = 0; iii < rrd.stat_head->ds_cnt; iii++) {
                 rrd_read(rrd_file, &my_cdp, sizeof(rrd_value_t) * 1);
-                if (isnan(my_cdp)) {
-                    CB_PUTS("<v>NaN</v>");
-                } else {
-                    CB_FMTS("<v>%0.10e</v>", my_cdp);
-                }
+                CB_FMTS("<v>%s</v>",
+                        xml_number(number, my_cdp));
             }
             CB_PUTS("</row>\n");
         }
@@ -475,6 +515,7 @@ int rrd_dump_cb_r(
     return rrd_close(rrd_file);
 
 err_out:
+    free(cdef);
     rrd_set_error("error writing output file: %s", rrd_strerror(errno));
     rrd_free(&rrd);
     rrd_close(rrd_file);

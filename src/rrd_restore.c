@@ -24,7 +24,7 @@
 
 #include <libxml/parser.h>
 #include <libxml/xmlreader.h>
-#include <locale.h>
+#include <glib.h>
 
 #ifndef _WIN32
 #	include <unistd.h>     /* for off_t */
@@ -42,16 +42,30 @@ typedef struct {
  */
 
 /* skip all but tags. complain if we do not get the right tag */
-/* dept -1 causes depth to be ignored */
-static xmlChar* get_xml_element (
-    xmlTextReaderPtr reader
-    )
+/* Only the root parser accepts the optional microsecond comment. */
+static xmlChar *read_xml_element(
+    xmlTextReaderPtr reader,
+    long *usec)
 {
     int rc;
     while((rc = xmlTextReaderRead(reader)) == 1){
         int type;
         xmlChar *name;
         type = xmlTextReaderNodeType(reader);
+        if (usec && type == XML_READER_TYPE_COMMENT) {
+            const char *comment = (const char *) xmlTextReaderConstValue(reader);
+            static const char prefix[] = "rrdtool:last_up_usec=";
+
+            if (comment && g_str_has_prefix(comment, prefix)) {
+                const char *digits = comment + sizeof(prefix) - 1;
+
+                /* Older versions skip every comment, so a damaged one must
+                 * not stop a restore. The whole second stands alone then. */
+                if (strlen(digits) == 6 && strspn(digits, "0123456789") == 6)
+                    *usec = strtol(digits, NULL, 10);
+            }
+            continue;
+        }
         if (type == XML_READER_TYPE_TEXT){
             xmlChar *value;
             value = xmlTextReaderValue(reader);
@@ -108,7 +122,13 @@ static xmlChar* get_xml_element (
 	if (msgcpy) free(msgcpy);
     }
     return NULL;
-} /* get_xml_element */
+}
+
+static xmlChar *get_xml_element(
+    xmlTextReaderPtr reader)
+{
+    return read_xml_element(reader, NULL);
+}
 
 static void local_rrd_free (rrd_t *rrd)
 {    
@@ -173,16 +193,14 @@ static int expect_element_end (
 } /* expect_element_end */
 
 
-static xmlChar* get_xml_text (
-    xmlTextReaderPtr reader
-    )
+static xmlChar *get_xml_text(
+    xmlTextReaderPtr reader)
 {
     int rc;
 
     /* xmlTextReaderRead returns -1 on a parse error, and keeps returning
      * it; only 1 means there is another node */
     while((rc = xmlTextReaderRead(reader)) == 1){
-        xmlChar  *ret;    
         xmlChar  *text;
         xmlChar  *begin_ptr;
         xmlChar  *end_ptr;
@@ -212,22 +230,21 @@ static xmlChar* get_xml_text (
             continue;
         
         text = xmlTextReaderValue(reader);
-
+        if (!text) {
+            rrd_set_error("could not read XML value");
+            return NULL;
+        }
+        /* Keep the first word only. Hand-edited dumps carry units and
+         * remarks after a value, and restore has always ignored them. */
         begin_ptr = text;
-        while ((begin_ptr[0] != 0) && (isspace(begin_ptr[0])))
+        while (g_ascii_isspace(*begin_ptr))
             begin_ptr++;
-        if (begin_ptr[0] == 0) {
-            xmlFree(text);
-            return xmlStrdup(BAD_CAST "");
-        }        
         end_ptr = begin_ptr;
-        while ((end_ptr[0] != 0) && (!isspace(end_ptr[0])))
+        while (*end_ptr && !g_ascii_isspace(*end_ptr))
             end_ptr++;
-        end_ptr[0] = 0;
-        
-        ret = xmlStrdup(begin_ptr);
-        xmlFree(text);
-        return ret;
+        memmove(text, begin_ptr, end_ptr - begin_ptr);
+        text[end_ptr - begin_ptr] = 0;
+        return text;
     }
     if (rc < 0)
         rrd_set_error("line %d: XML parse error while looking for text",
@@ -235,7 +252,7 @@ static xmlChar* get_xml_text (
     else
         rrd_set_error("file ended while looking for text");
     return NULL;
-}  /* get_xml_text */ 
+}
 
 
 static int get_xml_string(
@@ -260,58 +277,57 @@ static int get_xml_string(
 }
 
  
-static int get_xml_time_t(
+static int get_xml_time(
     xmlTextReaderPtr reader,
     time_t *value)
-{    
-    xmlChar *text;
-    time_t temp;    
-    if ((text = get_xml_text(reader)) != NULL){
-        errno = 0;        
-#if SIZEOF_TIME_T == 4
-        temp = strtol((char *)text,NULL, 0);
-#elif SIZEOF_TIME_T == 8
-        temp = strtoll((char *)text,NULL, 0);        
-#else
-#error "Don't know how to deal with TIME_T other than 4 or 8 bytes"
-#endif    
-        if (errno>0){
-            rrd_set_error("ling %d: get_xml_time_t from '%s' %s",
-                          xmlTextReaderGetParserLineNumber(reader),
-                          text,rrd_strerror(errno));
-            xmlFree(text);            
-            return -1;
-        }
-        xmlFree(text);            
-        *value = temp;
-        return 0;
+{
+    xmlChar  *text = get_xml_text(reader);
+    gint64    seconds;
+
+    if (!text)
+        return -1;
+    /* As with strtoll before, the leading integer counts and the rest is
+     * ignored: "1300000120.0" has been restored as 1300000120. Only a
+     * value outside the range of time_t is refused. */
+    errno = 0;
+    seconds = g_ascii_strtoll((char *) text, NULL, 0);
+    if (errno == ERANGE ||
+        (sizeof(time_t) == 4 &&
+         (seconds < G_MININT32 || seconds > G_MAXINT32))) {
+        rrd_set_error("line %d: invalid lastupdate '%s'",
+                      xmlTextReaderGetParserLineNumber(reader), text);
+        xmlFree(text);
+        return -1;
     }
-    return -1;
-} /* get_xml_time_t */
+    *value = (time_t) seconds;
+    xmlFree(text);
+    return 0;
+}
 
 static int get_xml_ulong(
     xmlTextReaderPtr reader,
     unsigned long *value)
 {
-    
-    xmlChar *text;
-    unsigned long temp;    
-    if ((text = get_xml_text(reader)) != NULL){
-        errno = 0;        
-        temp = strtoul((char *)text,NULL, 0);        
-        if (errno>0){
-            rrd_set_error("ling %d: get_xml_ulong from '%s' %s",
-                          xmlTextReaderGetParserLineNumber(reader),
-                          text,rrd_strerror(errno));
-            xmlFree(text);            
-            return -1;
-        }
+    xmlChar  *text = get_xml_text(reader);
+    unsigned long temp;
+
+    if (!text)
+        return -1;
+    /* The leading integer counts, and an empty element reads as 0. Some C
+     * libraries report EINVAL when there are no digits, so only a value
+     * that does not fit is refused, the same on every platform. */
+    errno = 0;
+    temp = strtoul((char *) text, NULL, 0);
+    if (errno == ERANGE) {
+        rrd_set_error("line %d: invalid unsigned integer '%s'",
+                      xmlTextReaderGetParserLineNumber(reader), text);
         xmlFree(text);
-        *value = temp;        
-        return 0;
+        return -1;
     }
-    return -1;
-} /* get_xml_ulong */
+    *value = temp;
+    xmlFree(text);
+    return 0;
+}
 
 /* Read the spellings of NaN and infinity that printf has used on the
    systems a dump may come from: "nan", "nan(chars)", "inf" and "infinity"
@@ -371,12 +387,21 @@ static int get_xml_double(
 
     if ((text = get_xml_text(reader)) == NULL)
         return -1;
-    if (!parse_xml_special((char *) text, &temp)
-        && rrd_strtodbl((char *) text, NULL, &temp, NULL) != 2) {
-        rrd_set_error("line %d: '%s' is not a number",
-                      xmlTextReaderGetParserLineNumber(reader), text);
-        xmlFree(text);
-        return -1;
+    if (!parse_xml_special((char *) text, &temp)) {
+        char     *end;
+
+        /* A value out of range becomes infinity or zero: "%.10e" rounds a
+         * limit near DBL_MAX up, so existing dumps contain such numbers.
+         * What the exact conversion does not take in full goes to the
+         * older parser, which also reads an exponent without digits. */
+        temp = g_ascii_strtod((char *) text, &end);
+        if ((end == (char *) text || *end) &&
+            rrd_strtodbl((char *) text, NULL, &temp, NULL) != 2) {
+            rrd_set_error("line %d: '%s' is not a number",
+                          xmlTextReaderGetParserLineNumber(reader), text);
+            xmlFree(text);
+            return -1;
+        }
     }
     xmlFree(text);
     *value = temp;
@@ -1248,7 +1273,8 @@ static int parse_tag_rrd(
     xmlChar *element;
     
     status = 0;
-    while ((element = get_xml_element(reader)) != NULL ){
+    while ((element = read_xml_element(reader,
+                                       &rrd->live_head->last_up_usec)) != NULL) {
         if (xmlStrcasecmp(element, (const xmlChar *) "version") == 0)
             status = get_xml_string(reader,
                                           rrd->stat_head->version,
@@ -1257,7 +1283,7 @@ static int parse_tag_rrd(
             status = get_xml_ulong(reader,
                                         &rrd->stat_head->pdp_step);
         else if (xmlStrcasecmp(element, (const xmlChar *) "lastupdate") == 0) {
-                status = get_xml_time_t(reader, &rrd->live_head->last_up);
+            status = get_xml_time(reader, &rrd->live_head->last_up);
         }
         else if (xmlStrcasecmp(element, (const xmlChar *) "ds") == 0){            
             xmlFree(element);
@@ -1301,7 +1327,6 @@ static int parse_tag_rrd(
 
 typedef struct stdioXmlReaderContext_t {
     FILE *stream;
-    int freeOnClose;
     int closed;
     char eofchar;
 } stdioXmlReaderContext;
@@ -1343,30 +1368,6 @@ static int stdioXmlInputReadCallback(
     return strlen(r);
 }
 
-static int stdioXmlInputCloseCallback(void *context)
-{
-    stdioXmlReaderContext *sctx = (stdioXmlReaderContext*) context;
-
-    if (sctx == NULL) return 0;
-
-    if (sctx->freeOnClose) {
-	sctx->freeOnClose = 0;
-	free(sctx);
-    }
-    return 0; /* everything is OK */
-}
-
-/* an XML error reporting function that just suppresses all error messages.
-   This is used when parsing an XML file from stdin. This should help to 
-   not break the pipe interface protocol by suppressing the sending out of
-   XML error messages. */
-static void ignoringErrorFunc(
-    void UNUSED(*ctx), 
-    const char UNUSED(*msg), 
-    ...)
-{
-}
-
 static rrd_t *parse_file(
     const char *filename,
     const restore_options_t *opts)
@@ -1375,42 +1376,26 @@ static rrd_t *parse_file(
     int       status;
 
     rrd_t    *rrd;
-    stdioXmlReaderContext *sctx = NULL;
+    stdioXmlReaderContext input = { stdin, 0, 0x1A };
+    int       flags = XML_PARSE_NONET;
 
-    /* special handling for XML on stdin (like it is the case when using
-       the pipe interface) */
+    /* Do not request DTD loading, validation or entity substitution. */
+#if LIBXML_VERSION >= 21300
+    flags |= XML_PARSE_NO_XXE;
+#endif
     if (strcmp(filename, "-") == 0) {
-		sctx = (stdioXmlReaderContext *) malloc(sizeof(*sctx));
-	if (sctx == NULL) {
-	    rrd_set_error("parse_file: malloc failed.");
-	    return (NULL);
-	}
-	sctx->stream = stdin;
-	sctx->freeOnClose = 1;
-	sctx->closed = 0;
-	sctx->eofchar = 0x1A; /* ctrl-Z */
-
-	xmlSetGenericErrorFunc(NULL, ignoringErrorFunc);
-
-        reader = xmlReaderForIO(stdioXmlInputReadCallback,
-                                stdioXmlInputCloseCallback,
-                                sctx, 
-                                filename,
-                                NULL,
-                                0);
+        /* Keep parser diagnostics off the pipe protocol without replacing
+         * the application's libxml error handler. The reader borrows stdin. */
+        reader = xmlReaderForIO(stdioXmlInputReadCallback, NULL, &input,
+                                filename, NULL,
+                                flags | XML_PARSE_NOERROR | XML_PARSE_NOWARNING);
     } else {
-        reader = xmlNewTextReaderFilename(filename);
-    } 
-    if (reader == NULL) {
-	if (sctx != NULL) free(sctx);
-
-        rrd_set_error("Could not create xml reader for: %s",filename);
-        return (NULL);
+        reader = xmlReaderForFile(filename, NULL, flags);
     }
-
-    /* NOTE: from now on, sctx will get freed implicitly through
-     * xmlFreeTextReader and its call to
-     * stdioXmlInputCloseCallback. */
+    if (reader == NULL) {
+        rrd_set_error("Could not create xml reader for: %s", filename);
+        return NULL;
+    }
 
     if (expect_element(reader,"rrd") != 0) {
         xmlFreeTextReader(reader);

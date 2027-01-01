@@ -30,6 +30,7 @@
 /rrd-client-api
 /client-response-parsing
 /rrd-fetch-r2
+/xml-roundtrip
 
 # scratch output of the tests (removed by make clean)
 /graph*.pdf

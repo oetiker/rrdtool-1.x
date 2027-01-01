@@ -40,7 +40,7 @@ script_tests += tune-aberrant-reset-modify
 script_tests += tune-write-error
 
 EXTRA_DIST = Makefile.am \
-	functions $(script_tests) \
+	functions compare-prefill.pl $(script_tests) \
 	modify-test1.create.dump modify-test1.mod1.dump \
 	modify2-testa-create.dump modify2-testb-mod1.dump modify2-testc-mod1.dump \
 	modify-test3.create.dump modify-test3.mod1.dump \
@@ -184,6 +184,12 @@ endif
 
 script_tests += security-create-source-prefill
 if BUILD_RRDRESTORE
+if !MINGW_W64
+check_PROGRAMS += xml-roundtrip
+TESTS += xml-roundtrip
+xml_roundtrip_SOURCES = test_xml_roundtrip.c
+xml_roundtrip_LDADD = ${top_builddir}/src/librrd.la
+endif
 script_tests += restore-xml-parse-error security-hw-smoothing-window
 if HAVE_STATIC_LIBRRD
 check_PROGRAMS += restore-text
@@ -244,7 +250,7 @@ endif
 endif
 
 script_tests += security-restore-zero-row-cnt security-restore-malformed-row
-script_tests += restore-unreadable-header
+script_tests += restore-unreadable-header restore-hand-edited
 EXTRA_DIST += security-restore-malformed-row.xml
 EXTRA_DIST += test_verify.py
 

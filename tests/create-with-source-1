@@ -46,12 +46,12 @@ report create-with-source-1
 
 $RRDTOOL dump ${PREFIX}a1.rrd > ${PREFIX}a1.xml
 $RRDTOOL dump ${PREFIX}a2.rrd > ${PREFIX}a2.xml
-$DIFF ${PREFIX}a1.xml ${PREFIX}a2.xml
+perl "$(dirname "$0")/compare-prefill.pl" ${PREFIX}a1.xml ${PREFIX}a2.xml
 report data-match
 
 $RRDTOOL create ${PREFIX}a3.rrd --start $ST --step 60 --source ${PREFIX}a2.rrd DS:a:GAUGE:120:0:U  RRA:AVERAGE:0.5:1:100 RRA:AVERAGE:0.5:5:2 RRA:MIN:0.5:5:2 RRA:MAX:0.5:5:2 RRA:LAST:0.5:5:2 
 $RRDTOOL dump ${PREFIX}a3.rrd > ${PREFIX}a3.xml
-$DIFF ${PREFIX}a1.xml ${PREFIX}a3.xml
+perl "$(dirname "$0")/compare-prefill.pl" ${PREFIX}a1.xml ${PREFIX}a3.xml
 report data-match-again
 
 $RRDTOOL create ${PREFIX}a4.rrd --start $ST --step 60 --source ${PREFIX}a2.rrd DS:b:GAUGE:120:0:U DS:a:GAUGE:120:0:U  RRA:AVERAGE:0.5:1:100 RRA:AVERAGE:0.5:5:2 RRA:MIN:0.5:5:2 RRA:MAX:0.5:5:2 RRA:LAST:0.5:5:2 
@@ -77,7 +77,7 @@ $RRDTOOL create ${PREFIX}a6.rrd --start $ST --step 60 --source ${PREFIX}a5.rrd D
 
 $RRDTOOL dump ${PREFIX}a4.rrd > ${PREFIX}a4.xml
 $RRDTOOL dump ${PREFIX}a6.rrd > ${PREFIX}a6.xml
-$DIFF ${PREFIX}a4.xml ${PREFIX}a6.xml
+perl "$(dirname "$0")/compare-prefill.pl" ${PREFIX}a4.xml ${PREFIX}a6.xml
 report data-match-after-swap
 
 
