@@ -31,6 +31,7 @@ script_tests += list-special-files
 script_tests += create-long-limits
 script_tests += restore-number-words
 script_tests += restore-smoothing-window-v3
+script_tests += restore-empty-element
 script_tests += graph-missing-short
 script_tests += tune-delrra-data
 script_tests += tune-all-or-nothing

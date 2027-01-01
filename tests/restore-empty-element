@@ -1,0 +1,59 @@
+#!/bin/bash
+
+# rrdtool restore printed nothing and exited with status 0 when a <params>
+# element or a <ds> element in <cdp_prep> was empty, and wrote no file.  It
+# has to say why it wrote none.
+
+. $(dirname $0)/functions
+
+require_restore
+
+# the checks look at the file itself, which these runs keep elsewhere
+exit_if_cached_running 77 "SKIP: needs local files"
+
+# check every dump, not just up to the first failure
+CONTINUE=yes
+
+B=$BUILDDIR/$(basename $0)
+
+# refused WHAT PERL-EXPRESSION MESSAGE
+refused() {
+	perl -0pe "$2" $B.xml > $B-in.xml
+	if cmp -s $B.xml $B-in.xml; then
+		fail 1 "$1: the dump did not change"
+		return
+	fi
+	rm -f $B-r.rrd
+	$RRDTOOL restore $B-in.xml $B-r.rrd > $B.out 2>&1
+	[ $? != 0 ] && grep -q "$3" $B.out && [ ! -e $B-r.rrd ]
+	report -s $? "$1 is refused ($(cat $B.out))"
+}
+
+$RRDTOOL create $B.rrd --start 1300000000 --step 60 \
+	DS:a:GAUGE:120:U:U DS:b:GAUGE:120:U:U \
+	RRA:AVERAGE:0.5:1:3 RRA:MAX:0.5:2:3 || fail $? create
+$RRDTOOL dump $B.rrd > $B.xml || fail $? dump
+
+$RRDTOOL restore $B.xml $B-r.rrd
+report "the unchanged dump is restored"
+
+refused "<params> without <xff>" 's,\s*<xff>[^<]*</xff>,,' \
+	'<params> is empty'
+refused "<params></params>" 's,<params>.*?</params>,<params></params>,s' \
+	'<params> is empty'
+refused "<params> of the second RRA without <xff>" \
+	's,(.*)<xff>[^<]*</xff>,$1,s' '<params> is empty'
+refused "<ds></ds> in <cdp_prep>" \
+	's,(<cdp_prep>\s*)<ds>.*?</ds>,$1<ds></ds>,s' \
+	'<ds> in <cdp_prep> is empty'
+refused "<ds></ds> for the second data source" \
+	's,(<cdp_prep>\s*<ds>.*?</ds>\s*)<ds>.*?</ds>,$1<ds></ds>,s' \
+	'<ds> in <cdp_prep> is empty'
+
+# the message named the two elements the wrong way round
+refused "<cdp_prep></cdp_prep>" \
+	's,<cdp_prep>.*?</cdp_prep>,<cdp_prep></cdp_prep>,s' \
+	'expected <ds> element but found </cdp_prep>'
+
+rm -f $B.rrd $B-r.rrd $B.xml $B-in.xml $B.out
+exit $(( FAILURES > 0 ))

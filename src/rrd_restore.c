@@ -154,7 +154,7 @@ static int expect_element (
         return -1;    
     if (xmlStrcasecmp(name,(xmlChar *)exp_name) != 0){
         rrd_set_error("line %d: expected <%s> element but found <%s>",
-                      xmlTextReaderGetParserLineNumber(reader),name,exp_name);
+                      xmlTextReaderGetParserLineNumber(reader),exp_name,name);
         xmlFree(name);            
         return -1;            
     }
@@ -731,6 +731,10 @@ static int parse_tag_rra_cdp_prep_ds(
         else if (xmlStrcasecmp(element,
                                (const xmlChar *) "/ds") == 0){
             xmlFree(element);            
+            /* status is still -1 when the element held nothing */
+            if (status != 0)
+                rrd_set_error("line %d: <ds> in <cdp_prep> is empty",
+                              xmlTextReaderGetParserLineNumber(reader));
             break;
         }        
         else {
@@ -884,6 +888,10 @@ static int parse_tag_rra_params(
         }  /* }}} */        
         else if (xmlStrcasecmp(element,(const xmlChar *) "/params") == 0){
             xmlFree(element);            
+            /* status is still -1 when the element held nothing */
+            if (status != 0)
+                rrd_set_error("line %d: <params> is empty",
+                              xmlTextReaderGetParserLineNumber(reader));
             return status;
         }  /* }}} */        
         else {
