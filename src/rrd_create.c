@@ -444,7 +444,8 @@ int parseRRA(
     char     *argvcopy;
     char     *tokptr = "";
     unsigned short token_idx;
-    long      period;
+    unsigned long period;
+    size_t    digits;
     int       cf_id = -1;
     int       token_min = 4;
     const char *parsetime_error = NULL;
@@ -666,12 +667,19 @@ int parseRRA(
             case CF_HWPREDICT:
             case CF_MHWPREDICT:
                 /* length of the associated CF_SEASONAL and CF_DEVSEASONAL arrays. */
-                period = strtol(token, NULL, 10);
-                if (period < 1)
-                    rrd_set_error
-                        ("Invalid seasonal period %s: must be at least 1",
-                         token);
-                else if ((unsigned long) period > rra_def->row_cnt)
+                period = 0;
+                parsetime_error =
+                    rrd_scaled_duration(token, rrd->stat_head->pdp_step,
+                                        &period);
+                /* rrd_scaled_duration() ignores text after the suffix */
+                digits = strspn(token, "0123456789");
+                if (parsetime_error == NULL && token[digits] != '\0'
+                    && token[digits + 1] != '\0')
+                    parsetime_error = "value has trailing garbage";
+                if (parsetime_error)
+                    rrd_set_error("Invalid seasonal period %s: %s", token,
+                                  parsetime_error);
+                else if (period > rra_def->row_cnt)
                     rrd_set_error
                         ("Length of seasonal cycle exceeds length of HW prediction array");
                 rra_def->par[RRA_period].u_val = period;

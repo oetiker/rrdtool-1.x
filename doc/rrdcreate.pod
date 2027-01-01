@@ -421,7 +421,9 @@ creator wishes to avoid explicit creations of the other specialized function
 B<RRAs>.
 
 I<seasonal period> specifies the number of primary data points in a seasonal
-cycle. If SEASONAL and DEVSEASONAL are implicitly created, this argument for
+cycle. It may also be given as a duration, see
+L<"STEP, HEARTBEAT, and Rows As Durations">: with a step of 5 minutes, C<1d>
+is the same as C<288>. If SEASONAL and DEVSEASONAL are implicitly created, this argument for
 those B<RRAs> is set automatically to the value specified by HWPREDICT. If
 they are explicitly created, the creator should verify that all three
 I<seasonal period> arguments agree.
