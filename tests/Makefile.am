@@ -155,6 +155,11 @@ TESTS += dump-read-error
 dump_read_error_SOURCES = test_dump_read_error.c
 dump_read_error_LDFLAGS = -static
 dump_read_error_LDADD = ${top_builddir}/src/librrd.la
+check_PROGRAMS += resize-io-error
+TESTS += resize-io-error
+resize_io_error_SOURCES = test_resize_io_error.c
+resize_io_error_LDFLAGS = -static
+resize_io_error_LDADD = ${top_builddir}/src/librrd.la
 endif
 endif
 

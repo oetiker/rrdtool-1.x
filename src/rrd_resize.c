@@ -10,6 +10,42 @@
 
 #include "rrd_tool.h"
 
+static int write_out(
+    rrd_file_t *out,
+    const void *buf,
+    size_t count)
+{
+    if (rrd_write(out, buf, count) != (ssize_t) count) {
+        rrd_set_error("error writing 'resize.rrd': %s", rrd_strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+/* copy COUNT values, one by one */
+static int copy_values(
+    rrd_file_t *in,
+    rrd_file_t *out,
+    const char *infilename,
+    unsigned long count)
+{
+    rrd_value_t buffer;
+
+    while (count-- > 0) {
+        ssize_t   got = rrd_read(in, &buffer, sizeof(buffer));
+
+        if (got != (ssize_t) sizeof(buffer)) {
+            rrd_set_error("error reading '%s': %s", infilename,
+                          got < 0 ? rrd_strerror(errno)
+                          : "unexpected end of file");
+            return -1;
+        }
+        if (write_out(out, &buffer, sizeof(buffer)) != 0)
+            return -1;
+    }
+    return 0;
+}
+
 int rrd_resize(
     int argc,
     const char **argv)
@@ -22,6 +58,7 @@ int rrd_resize(
     long      modify;
     unsigned long target_rra;
     int       shrink = 0;
+    int       status = -1;
     char     *endptr;
     rrd_file_t *rrd_file, *rrd_out_file;
 
@@ -115,11 +152,7 @@ int rrd_resize(
 /*XXX: do one write for those parts of header that are unchanged */
     if ((rrdnew.rra_ptr = (rra_ptr_t *)malloc(sizeof(rra_ptr_t) * rrdold.stat_head->rra_cnt)) == NULL) {
         rrd_set_error("allocating rra_ptr for new RRD");
-        rrd_free(&rrdnew);
-        rrd_free(&rrdold);
-        rrd_close(rrd_file);
-        rrd_close(rrd_out_file);
-        return (-1);
+        goto fail;
     }
 
     /* Put this back the way it was so that the rest of the algorithm
@@ -145,34 +178,23 @@ int rrd_resize(
     default:
         rrd_set_error("Do not know how to handle RRD version %s",
                       rrdold.stat_head->version);
-
-        rrdnew.ds_def = NULL;
-        rrdnew.live_head = NULL;
-        rrdnew.pdp_prep = NULL;
-        rrdnew.cdp_prep = NULL;
-
-        rrd_free(&rrdnew);
-        rrd_free(&rrdold);
-        rrd_close(rrd_file);
-        rrd_close(rrd_out_file);
-        return (-1);
-        break;
+        goto fail;
     }
 
-/* XXX: Error checking? */
-    rrd_write(rrd_out_file, rrdnew.stat_head, sizeof(stat_head_t) * 1);
-    rrd_write(rrd_out_file, rrdnew.ds_def,
-              sizeof(ds_def_t) * rrdnew.stat_head->ds_cnt);
-    rrd_write(rrd_out_file, rrdnew.rra_def,
-              sizeof(rra_def_t) * rrdnew.stat_head->rra_cnt);
-    rrd_write(rrd_out_file, rrdnew.live_head, sizeof(live_head_t) * 1);
-    rrd_write(rrd_out_file, rrdnew.pdp_prep,
-              sizeof(pdp_prep_t) * rrdnew.stat_head->ds_cnt);
-    rrd_write(rrd_out_file, rrdnew.cdp_prep,
-              sizeof(cdp_prep_t) * rrdnew.stat_head->ds_cnt *
-              rrdnew.stat_head->rra_cnt);
-    rrd_write(rrd_out_file, rrdnew.rra_ptr,
-              sizeof(rra_ptr_t) * rrdnew.stat_head->rra_cnt);
+    if (write_out(rrd_out_file, rrdnew.stat_head, sizeof(stat_head_t) * 1)
+        || write_out(rrd_out_file, rrdnew.ds_def,
+                     sizeof(ds_def_t) * rrdnew.stat_head->ds_cnt)
+        || write_out(rrd_out_file, rrdnew.rra_def,
+                     sizeof(rra_def_t) * rrdnew.stat_head->rra_cnt)
+        || write_out(rrd_out_file, rrdnew.live_head, sizeof(live_head_t) * 1)
+        || write_out(rrd_out_file, rrdnew.pdp_prep,
+                     sizeof(pdp_prep_t) * rrdnew.stat_head->ds_cnt)
+        || write_out(rrd_out_file, rrdnew.cdp_prep,
+                     sizeof(cdp_prep_t) * rrdnew.stat_head->ds_cnt *
+                     rrdnew.stat_head->rra_cnt)
+        || write_out(rrd_out_file, rrdnew.rra_ptr,
+                     sizeof(rra_ptr_t) * rrdnew.stat_head->rra_cnt))
+        goto fail;
 
     /* Move the CDPs from the old to the new database.
      ** This can be made (much) faster but isn't worth the effort. Clarity
@@ -185,11 +207,8 @@ int rrd_resize(
     for (rra = 0; rra < target_rra; rra++) {
         l += rrdnew.stat_head->ds_cnt * rrdnew.rra_def[rra].row_cnt;
     }
-    while (l > 0) {
-        rrd_read(rrd_file, &buffer, sizeof(rrd_value_t) * 1);
-        rrd_write(rrd_out_file, &buffer, sizeof(rrd_value_t) * 1);
-        l--;
-    }
+    if (copy_values(rrd_file, rrd_out_file, infilename, l) != 0)
+        goto fail;
     /* Move data in this RRA, either removing or adding some rows
      */
     if (modify > 0) {
@@ -198,15 +217,13 @@ int rrd_resize(
          */
         l = rrdnew.stat_head->ds_cnt *
             (rrdnew.rra_ptr[target_rra].cur_row + 1);
-        while (l > 0) {
-            rrd_read(rrd_file, &buffer, sizeof(rrd_value_t) * 1);
-            rrd_write(rrd_out_file, &buffer, sizeof(rrd_value_t) * 1);
-            l--;
-        }
+        if (copy_values(rrd_file, rrd_out_file, infilename, l) != 0)
+            goto fail;
         buffer = DNAN;
         l = rrdnew.stat_head->ds_cnt * modify;
         while (l > 0) {
-            rrd_write(rrd_out_file, &buffer, sizeof(rrd_value_t) * 1);
+            if (write_out(rrd_out_file, &buffer, sizeof(buffer)) != 0)
+                goto fail;
             l--;
         }
     } else {
@@ -222,9 +239,10 @@ int rrd_resize(
         if (remove_end <=
             (signed long int) rrdnew.rra_ptr[target_rra].cur_row) {
             while (remove_end >= 0) {
-                rrd_seek(rrd_file,
-                         sizeof(rrd_value_t) * rrdnew.stat_head->ds_cnt,
-                         SEEK_CUR);
+                if (rrd_seek(rrd_file,
+                             sizeof(rrd_value_t) * rrdnew.stat_head->ds_cnt,
+                             SEEK_CUR) != 0)
+                    goto fail;
                 rrdnew.rra_ptr[target_rra].cur_row--;
                 rrdnew.rra_def[target_rra].row_cnt--;
                 remove_end--;
@@ -233,17 +251,15 @@ int rrd_resize(
             remove_end = rrdnew.rra_def[target_rra].row_cnt - 1;
         }
         for (l = 0; l <= rrdnew.rra_ptr[target_rra].cur_row; l++) {
-            unsigned int tmp;
-
-            for (tmp = 0; tmp < rrdnew.stat_head->ds_cnt; tmp++) {
-                rrd_read(rrd_file, &buffer, sizeof(rrd_value_t) * 1);
-                rrd_write(rrd_out_file, &buffer, sizeof(rrd_value_t) * 1);
-            }
+            if (copy_values(rrd_file, rrd_out_file, infilename,
+                            rrdnew.stat_head->ds_cnt) != 0)
+                goto fail;
         }
         while (modify < 0) {
-            rrd_seek(rrd_file,
-                     sizeof(rrd_value_t) * rrdnew.stat_head->ds_cnt,
-                     SEEK_CUR);
+            if (rrd_seek(rrd_file,
+                         sizeof(rrd_value_t) * rrdnew.stat_head->ds_cnt,
+                         SEEK_CUR) != 0)
+                goto fail;
             rrdnew.rra_def[target_rra].row_cnt--;
             modify++;
         }
@@ -252,30 +268,46 @@ int rrd_resize(
      */
     while (1) {
         ssize_t b_read;
-        if ((b_read=rrd_read(rrd_file, &buffer, sizeof(rrd_value_t) * 1)) <= 0)
+        if ((b_read=rrd_read(rrd_file, &buffer, sizeof(rrd_value_t) * 1)) < 0) {
+            rrd_set_error("error reading '%s': %s", infilename,
+                          rrd_strerror(errno));
+            goto fail;
+        }
+        if (b_read == 0)
             break;
         if(rrd_out_file->pos+b_read > rrd_out_file->file_len) {
             fprintf(stderr,"WARNING: ignoring last %zd bytes\nWARNING: if you see this message multiple times for a single file you're in trouble\n", b_read);
             continue;
         }
-        rrd_write(rrd_out_file, &buffer, b_read);
+        if (write_out(rrd_out_file, &buffer, b_read) != 0)
+            goto fail;
     }
     rrdnew.rra_def[target_rra].row_cnt += modify;
-    rrd_seek(rrd_out_file,
-             sizeof(stat_head_t) +
-             sizeof(ds_def_t) * rrdnew.stat_head->ds_cnt, SEEK_SET);
-    rrd_write(rrd_out_file, rrdnew.rra_def,
-              sizeof(rra_def_t) * rrdnew.stat_head->rra_cnt);
-    rrd_seek(rrd_out_file, sizeof(live_head_t), SEEK_CUR);
-    rrd_seek(rrd_out_file, sizeof(pdp_prep_t) * rrdnew.stat_head->ds_cnt,
-             SEEK_CUR);
-    rrd_seek(rrd_out_file,
-             sizeof(cdp_prep_t) * rrdnew.stat_head->ds_cnt *
-             rrdnew.stat_head->rra_cnt, SEEK_CUR);
-    rrd_write(rrd_out_file, rrdnew.rra_ptr,
-              sizeof(rra_ptr_t) * rrdnew.stat_head->rra_cnt);
-    rrd_close(rrd_file);    
-    rrd_close(rrd_out_file);    
+    if (rrd_seek(rrd_out_file,
+                 sizeof(stat_head_t) +
+                 sizeof(ds_def_t) * rrdnew.stat_head->ds_cnt, SEEK_SET) != 0
+        || write_out(rrd_out_file, rrdnew.rra_def,
+                     sizeof(rra_def_t) * rrdnew.stat_head->rra_cnt)
+        || rrd_seek(rrd_out_file, sizeof(live_head_t), SEEK_CUR) != 0
+        || rrd_seek(rrd_out_file,
+                    sizeof(pdp_prep_t) * rrdnew.stat_head->ds_cnt,
+                    SEEK_CUR) != 0
+        || rrd_seek(rrd_out_file,
+                    sizeof(cdp_prep_t) * rrdnew.stat_head->ds_cnt *
+                    rrdnew.stat_head->rra_cnt, SEEK_CUR) != 0
+        || write_out(rrd_out_file, rrdnew.rra_ptr,
+                     sizeof(rra_ptr_t) * rrdnew.stat_head->rra_cnt))
+        goto fail;
+
+    status = 0;
+  fail:
+    if (rrd_close(rrd_file) != 0)
+        status = -1;
+    if (rrd_close(rrd_out_file) != 0)
+        status = -1;
+    /* do not leave an incomplete file behind */
+    if (status != 0)
+        unlink(outfilename);
     rrd_free(&rrdold);
 
     rrdnew.ds_def = NULL;
@@ -284,5 +316,5 @@ int rrd_resize(
     rrdnew.cdp_prep = NULL;
 
     rrd_free(&rrdnew);
-    return (0);
+    return status;
 }

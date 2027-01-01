@@ -15,6 +15,7 @@
 /write-failures
 /update-close
 /dump-read-error
+/resize-io-error
 /.libs/
 /graph-security
 /rpn-failures
