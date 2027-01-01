@@ -12,6 +12,7 @@ S<[B<-S>|B<--step> I<value>]>
 S<[B<--json>]>
 S<[B<-t>|B<--showtime>]>
 S<[B<--enumds>]>
+S<[B<-Z>|B<--use-nan-for-all-missing-data>]>
 S<[B<--daemon>|B<-d> I<address>]>
 S<[B<DEF:>I<vname>B<=>I<rrd>B<:>I<ds-name>B<:>I<CF>]>
 S<[B<CDEF:>I<vname>B<=>I<rpn-expression>]>
@@ -71,6 +72,12 @@ For a list of accepted formats, see the B<-l> option in the L<rrdcached> manual.
 =item B<-t>|B<--showtime>
 
 include the time into each data row.
+
+=item B<-Z>|B<--use-nan-for-all-missing-data>
+
+If one DS is missing, either because the RRD is not available or
+because it does not contain the requested DS name, just assume that we
+got empty values instead of raising a fatal error.
 
 =item B<--json>
 
