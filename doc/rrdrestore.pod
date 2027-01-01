@@ -13,6 +13,16 @@ S<[B<--force-overwrite>|B<-f>]>
 The B<restore> function reads the XML representation of an RRD and converts
 it to the native B<RRD> format.
 
+B<restore> accepts the standard DTD and XSD headers without loading
+external definitions, and does not expand entities that the document
+declares itself. It reads the optional microsecond comment written by
+L<rrddump> and uses whole seconds when the comment is missing or damaged.
+
+In a dump edited by hand, B<restore> reads the first word of each value
+and ignores what follows it, such as a unit. An integer may be followed by
+other characters, and an empty integer counts as 0. A number too large for
+a double becomes infinity.
+
 =over 8
 
 =item I<filename.xml>

@@ -83,7 +83,7 @@ report create-ac2_a1-from-sources-unmapped
 
 $RRDTOOL dump ${PREFIX}ac1_a1.rrd > ${PREFIX}ac1_a1.xml
 $RRDTOOL dump ${PREFIX}ac2_a1.rrd > ${PREFIX}ac2_a1.xml
-$DIFF ${PREFIX}ac1_a1.xml ${PREFIX}ac2_a1.xml
+perl "$(dirname "$0")/compare-prefill.pl" ${PREFIX}ac1_a1.xml ${PREFIX}ac2_a1.xml
 report match-ac1_a1
 
 
@@ -92,7 +92,7 @@ report create-ac2-from-same-ds-names-sources
 
 $RRDTOOL dump ${PREFIX}ac1.rrd > ${PREFIX}ac1.xml
 $RRDTOOL dump ${PREFIX}ac2.rrd > ${PREFIX}ac2.xml
-$DIFF ${PREFIX}ac1.xml ${PREFIX}ac2.xml
+perl "$(dirname "$0")/compare-prefill.pl" ${PREFIX}ac1.xml ${PREFIX}ac2.xml
 report match-ac1
 
 

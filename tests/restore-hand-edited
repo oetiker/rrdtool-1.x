@@ -1,0 +1,115 @@
+#!/bin/bash
+
+# restore keeps reading what it has read so far: dumps of other versions
+# and systems, and dumps that were edited by hand. RRDtool 1.11.0 restores
+# every dump of the first group with the result given here. A change to
+# the XML reader must not turn one of them into an error or another value.
+
+. "$(dirname "$0")/functions"
+
+require_restore
+
+[ -n "$RRDCACHED_ADDRESS" ] && exit 77
+WORK=$(mktemp -d "$BUILDDIR/restore-hand-edited.XXXXXX") || fail 1 mktemp
+trap 'rm -rf "$WORK"' EXIT
+cd "$WORK" || fail $? "enter $WORK"
+
+# check every dump, not just up to the first failure
+CONTINUE=yes
+
+$RRDTOOL create good.rrd --start 1000000000 --step 60 \
+	DS:a:GAUGE:120:U:U RRA:AVERAGE:0.5:1:4
+report create
+$RRDTOOL dump good.rrd > good.xml
+report dump
+
+# accept WHAT SED-EXPRESSION [DUMP-LINE]
+# restore reads the changed dump. The result contains DUMP-LINE, or is the
+# same as without the change if there is no DUMP-LINE.
+function accept {
+	sed "$2" good.xml > edited.xml
+	cmp -s good.xml edited.xml && fail 1 "$1: the dump was not changed"
+
+	rm -f edited.rrd
+	$RRDTOOL restore edited.xml edited.rrd > edited.out 2>&1
+	report -s $? "$1: restore succeeds ($(tail -1 edited.out))"
+	$RRDTOOL dump edited.rrd > edited.dump
+	if [ -n "$3" ]; then
+		grep -qF "$3" edited.dump
+		report "$1: restored as $3"
+	else
+		cmp good.xml edited.dump
+		report "$1: restored as before"
+	fi
+}
+
+CR=$(printf '\r')
+
+# "%.10e" rounds a limit near the largest double up, so dumps written by
+# rrdtool contain this number.
+accept "limit above the largest double" 's,<max>NaN<,<max>1.7976931349e+308<,' '<max>inf</max>'
+
+# numbers
+accept "second number" 's,<v>NaN<,<v>4 5<,' '<v>4.0000000000e+00</v>'
+accept "number with a unit" 's,<min>NaN<,<min>4 percent<,' '<min>4.0000000000e+00</min>'
+accept "number with a plus sign" 's,<v>NaN<,<v>+5<,' '<v>5.0000000000e+00</v>'
+accept "number without leading digit" 's,<v>NaN<,<v>.5<,' '<v>5.0000000000e-01</v>'
+accept "number without decimals" 's,<v>NaN<,<v>5.<,' '<v>5.0000000000e+00</v>'
+accept "number with a capital E" 's,<v>NaN<,<v>1E3<,' '<v>1.0000000000e+03</v>'
+accept "exponent without digits" 's,<v>NaN<,<v>5e<,' '<v>5.0000000000e+00</v>'
+accept "number with many digits" 's,<v>NaN<,<v>0.1000000000000000055511151231257827<,' '<v>1.0000000000e-01</v>'
+accept "number in white space" 's,<v>NaN<,<v>  7	<,' '<v>7.0000000000e+00</v>'
+accept "number after a comment" 's,<v>NaN<,<v><!-- was 3 -->7<,' '<v>7.0000000000e+00</v>'
+accept "number above the largest double" 's,<v>NaN<,<v>1e999<,' '<v>inf</v>'
+accept "number below the smallest double" 's,<v>NaN<,<v>1e-999<,' '<v>0.0000000000e+00</v>'
+
+# counts
+accept "step with a unit" 's,<step>60<,<step>60 seconds<,' '<step>60</step>'
+accept "step with letters" 's,<step>60<,<step>60s<,' '<step>60</step>'
+accept "step with a fraction" 's,<step>60<,<step>60.0<,' '<step>60</step>'
+accept "step with a plus sign" 's,<step>60<,<step>+60<,' '<step>60</step>'
+accept "step in hexadecimal" 's,<step>60<,<step>0x3c<,' '<step>60</step>'
+accept "step in octal" 's,<step>60<,<step>074<,' '<step>60</step>'
+accept "step before a comment" 's,<step>60<,<step>60<!-- one minute --><,' '<step>60</step>'
+accept "step with an attribute" 's,<step>60<,<step unit="s">60<,' '<step>60</step>'
+accept "heartbeat with a unit" 's,<minimal_heartbeat>120<,<minimal_heartbeat>120 s<,' '<minimal_heartbeat>120</minimal_heartbeat>'
+accept "rows with a remark" 's,<pdp_per_row>1<,<pdp_per_row>1 step<,' '<pdp_per_row>1</pdp_per_row>'
+
+# times
+accept "timestamp with a fraction" 's,<lastupdate>[0-9]*<,<lastupdate>1300000120.0<,' '<lastupdate>1300000120</lastupdate>'
+accept "timestamp with a zone" 's,<lastupdate>[0-9]*<,<lastupdate>1300000120 UTC<,' '<lastupdate>1300000120</lastupdate>'
+accept "timestamp with a plus sign" 's,<lastupdate>[0-9]*<,<lastupdate>+1300000120<,' '<lastupdate>1300000120</lastupdate>'
+accept "timestamp in hexadecimal" 's,<lastupdate>[0-9]*<,<lastupdate>0x4d7c6d78<,' '<lastupdate>1300000120</lastupdate>'
+
+# words
+accept "version with a remark" 's,<version>0003<,<version>0003 beta<,' '<version>0003</version>'
+accept "name with a second word" 's,<name> a </name>,<name> a b </name>,' '<name> a </name>'
+accept "type with a remark" 's,<type> GAUGE </type>,<type> GAUGE x </type>,' '<type> GAUGE </type>'
+accept "function with a remark" 's,<cf>AVERAGE<,<cf>AVERAGE x<,' '<cf>AVERAGE</cf>'
+accept "last value with a second word" 's,<last_ds>U<,<last_ds>4 5<,' '<last_ds>4</last_ds>'
+
+# the document
+accept "no XML declaration" '/<?xml/d'
+accept "no DOCTYPE" '/<!DOCTYPE/d'
+accept "internal DTD subset" 's|<!DOCTYPE rrd .*|<!DOCTYPE rrd [<!ENTITY sample "7">]>|'
+accept "element declarations" 's|<!DOCTYPE rrd .*|<!DOCTYPE rrd [<!ELEMENT rrd ANY>]>|'
+accept "no comments" 's,<!--[^>]*-->,,g'
+accept "DOS line ends" "s,\$,$CR,"
+accept "another encoding" 's,encoding="utf-8",encoding="ISO-8859-1",'
+
+# Whether these were read depended on the C library. A count without digits
+# is 0 everywhere now.
+accept "empty count" 's,<unknown_sec> [0-9]* </unknown_sec>,<unknown_sec></unknown_sec>,' '<unknown_sec> 0 </unknown_sec>'
+accept "word for a count" 's,<unknown_sec> [0-9]* </unknown_sec>,<unknown_sec>none</unknown_sec>,' '<unknown_sec> 0 </unknown_sec>'
+
+# An exponent beyond 1024 was refused. It is out of range like any other.
+accept "large exponent" 's,<v>NaN<,<v>-1e9999<,' '<v>-inf</v>'
+accept "large negative exponent" 's,<v>NaN<,<v>1e-9999<,' '<v>0.0000000000e+00</v>'
+
+# Older versions skip the comment, so a damaged one costs only the fraction.
+accept "damaged microseconds" 's,<lastupdate>,<!--rrdtool:last_up_usec=9999999--><lastupdate>,' '<lastupdate>1000000000</lastupdate>'
+grep -q 'last_up_usec' edited.dump &&
+	fail 1 "damaged microseconds were restored"
+ok "damaged microseconds are dropped"
+
+exit $(( FAILURES > 0 ))
