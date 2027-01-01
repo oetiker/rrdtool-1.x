@@ -10,9 +10,9 @@
  *************************************************************************** */
 
 #include "rrd_tool.h"
+#include "rrd_checked_size.h"
 
 #include "rrd_rpncalc.h"
-#include "rrd_restore.h"
 #include "unused.h"
 #include "rrd_strtod.h"
 #include "rrd_create.h"
@@ -30,45 +30,16 @@
 #	include <unistd.h>     /* for off_t */
 #endif
 
-#include <fcntl.h>
-#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__CYGWIN32__)
-# include <io.h>
-# define open _open
-# define close _close
-#endif
-
-#ifdef HAVE_LIBRADOS
-#include "rrd_rados.h"
-#endif
-
-
 #define ARRAY_LENGTH(a) (sizeof (a) / sizeof ((a)[0]))
 
-static int opt_range_check = 0;
-static int opt_force_overwrite = 0;
+typedef struct {
+    int       range_check;
+    rrd_output_mode_t output_mode;
+} restore_options_t;
 
 /*
  * Helpers
  */
-
-/* Size arithmetic on counts read from untrusted XML. Not on a hot path, so
- * the portable form is used instead of compiler builtins (GCC < 5 and MSVC
- * lack __builtin_*_overflow). */
-static int restore_mul_overflow(size_t a, size_t b, size_t *out)
-{
-    if (b != 0 && a > (size_t) -1 / b)
-        return 1;
-    *out = a * b;
-    return 0;
-}
-
-static int restore_add_overflow(size_t a, size_t b, size_t *out)
-{
-    if (a > (size_t) -1 - b)
-        return 1;
-    *out = a + b;
-    return 0;
-}
 
 /* skip all but tags. complain if we do not get the right tag */
 /* Only the root parser accepts the optional microsecond comment. */
@@ -438,15 +409,12 @@ static int get_xml_double(
 } /* get_xml_double */
 
 
-static int value_check_range(
+static void value_check_range(
     rrd_value_t *rrd_value,
     const ds_def_t *ds_def)
 {
     double    min;
     double    max;
-
-    if (opt_range_check == 0)
-        return (0);
 
     min = ds_def->par[DS_min_val].u_val;
     max = ds_def->par[DS_max_val].u_val;
@@ -454,9 +422,7 @@ static int value_check_range(
     if (((!isnan(min)) && (*rrd_value < min))
         || ((!isnan(max)) && (*rrd_value > max)))
         *rrd_value = DNAN;
-
-    return (0);
-} /* int value_check_range */
+} /* value_check_range */
 
 /*
  * Parse the <database> block within an RRA definition
@@ -465,7 +431,8 @@ static int value_check_range(
 static int parse_tag_rra_database_row(
     xmlTextReaderPtr reader,
     rrd_t *rrd,
-    rrd_value_t *rrd_value)
+    rrd_value_t *rrd_value,
+    const restore_options_t *opts)
 {
     unsigned int values_count = 0;
     int       status;
@@ -474,11 +441,11 @@ static int parse_tag_rra_database_row(
     for (values_count = 0;values_count <  rrd->stat_head->ds_cnt;values_count++){
         if (expect_element(reader,"v") == 0){
             status = get_xml_double(reader,rrd_value + values_count);
-            if (status == 0)
+            if (status != 0)
+                break;
+            if (opts->range_check)
                 value_check_range(rrd_value + values_count,
                                   rrd->ds_def + values_count);
-            else
-                break;            
         } else
             return -1;
         if (expect_element(reader,"/v") == -1){
@@ -490,7 +457,8 @@ static int parse_tag_rra_database_row(
 
 static int parse_tag_rra_database(
     xmlTextReaderPtr reader,
-    rrd_t *rrd )
+    rrd_t *rrd,
+    const restore_options_t *opts)
 {
     rra_def_t *cur_rra_def;
     rra_ptr_t *cur_rra_ptr;
@@ -506,9 +474,9 @@ static int parse_tag_rra_database(
     
     total_row_cnt = 0;
     for (i = 0; i < (((int) rrd->stat_head->rra_cnt) - 1); i++)
-        if (restore_add_overflow(total_row_cnt,
-                                 (size_t) rrd->rra_def[i].row_cnt,
-                                 &total_row_cnt)) {
+        if (rrd_add_overflow(total_row_cnt,
+                             (size_t) rrd->rra_def[i].row_cnt,
+                             &total_row_cnt)) {
             rrd_set_error("parse_tag_rra_database: row count overflow");
             return -1;
         }
@@ -526,10 +494,10 @@ static int parse_tag_rra_database(
            size_t total_rows;
            size_t total_values_bytes;
 
-            if (restore_add_overflow(total_row_cnt, 1, &total_rows) ||
-                restore_mul_overflow(ds_cnt, total_rows, &total_values_count) ||
-                restore_mul_overflow(sizeof(rrd_value_t), total_values_count,
-                                     &total_values_bytes)) {
+            if (rrd_add_overflow(total_row_cnt, 1, &total_rows) ||
+                rrd_mul_overflow(ds_cnt, total_rows, &total_values_count) ||
+                rrd_mul_overflow(sizeof(rrd_value_t), total_values_count,
+                                 &total_values_bytes)) {
                 rrd_set_error("parse_tag_rra_database: data size overflow");
                 status = -1;
                 break;
@@ -551,8 +519,8 @@ static int parse_tag_rra_database(
             total_row_cnt++;
             cur_rra_def->row_cnt++;
 
-            status =
-                parse_tag_rra_database_row(reader, rrd, cur_rrd_value);
+            status = parse_tag_rra_database_row(reader, rrd, cur_rrd_value,
+                                                opts);
             if (status == 0)
                 status =  expect_element(reader,"/row");
         } /* if (xmlStrcasecmp(element,"row")) */
@@ -633,8 +601,8 @@ static int parse_tag_rra_database(
                (size_t) cur_rra_ptr->cur_row - 1;
     size_t temp_count;
 
-    if (restore_mul_overflow(ds_cnt, a, &temp_count) ||
-        restore_mul_overflow(sizeof(rrd_value_t), temp_count, &temp_count)) {
+    if (rrd_mul_overflow(ds_cnt, a, &temp_count) ||
+        rrd_mul_overflow(sizeof(rrd_value_t), temp_count, &temp_count)) {
         rrd_set_error("parse_tag_rra: data size overflow");
         return -1;
     }
@@ -958,7 +926,8 @@ static int parse_tag_rra_cf(
 
 static int parse_tag_rra(
     xmlTextReaderPtr reader,
-    rrd_t *rrd)
+    rrd_t *rrd,
+    const restore_options_t *opts)
 {
     int       status;
     int       saw_database = 0;
@@ -1063,7 +1032,7 @@ static int parse_tag_rra(
                 return -1;
             }
             saw_database = 1;
-            status = parse_tag_rra_database(reader, rrd);
+            status = parse_tag_rra_database(reader, rrd, opts);
             if (status == 0)
                 continue;
             else
@@ -1289,7 +1258,8 @@ static int parse_tag_ds(
  */
 static int parse_tag_rrd(
     xmlTextReaderPtr reader,
-    rrd_t *rrd)
+    rrd_t *rrd,
+    const restore_options_t *opts)
 {
     int       status;
     xmlChar *element;
@@ -1318,7 +1288,7 @@ static int parse_tag_rrd(
         }        
         else if (xmlStrcasecmp(element, (const xmlChar *) "rra") == 0){            
             xmlFree(element);
-            status = parse_tag_rra(reader, rrd);
+            status = parse_tag_rra(reader, rrd, opts);
             if (status == 0)
                 continue;
             else
@@ -1391,7 +1361,8 @@ static int stdioXmlInputReadCallback(
 }
 
 static rrd_t *parse_file(
-    const char *filename)
+    const char *filename,
+    const restore_options_t *opts)
 {
     xmlTextReaderPtr reader;
     int       status;
@@ -1453,7 +1424,7 @@ static rrd_t *parse_file(
     }
     memset(rrd->live_head, '\0', sizeof(live_head_t));
 
-    status = parse_tag_rrd(reader, rrd);
+    status = parse_tag_rrd(reader, rrd, opts);
 
     xmlFreeTextReader(reader);
 
@@ -1480,66 +1451,6 @@ static rrd_t *parse_file(
     return (rrd);
 }                       /* rrd_t *parse_file */
 
-int write_file(
-    const char *file_name,
-    rrd_t *rrd)
-{
-    FILE     *fh;
-
-    if (rrd_check_new_header(file_name, rrd) != 0)
-        return (-1);
-
-#ifdef HAVE_LIBRADOS
-    if (strncmp("ceph//", file_name, 6) == 0) {
-      return rrd_rados_create(file_name + 6, rrd);
-    }
-#endif
-
-    if (strcmp("-", file_name) == 0)
-        fh = stdout;
-    else {
-        int       fd_flags = O_WRONLY | O_CREAT;
-        int       fd;
-
-#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__CYGWIN32__)
-        fd_flags |= O_BINARY;
-#endif
-
-        if (opt_force_overwrite == 0)
-            fd_flags |= O_EXCL;
-
-        fd = open(file_name, fd_flags, 0666);
-        if (fd == -1) {
-            rrd_set_error("creating '%s': %s", file_name,
-                          rrd_strerror(errno));
-            return (-1);
-        }
-
-        fh = fdopen(fd, "wb");
-        if (fh == NULL) {
-            rrd_set_error("fdopen failed: %s", rrd_strerror(errno));
-            close(fd);
-            return (-1);
-        }
-    }
-
-    int rc = write_fh(fh, rrd);
-
-    /* lets see if we had an error */
-    if (ferror(fh)) {
-        rrd_set_error("a file error occurred while creating '%s': %s", file_name,
-            rrd_strerror(errno));
-        fclose(fh);
-        if (strcmp("-", file_name) != 0)
-            unlink(file_name);
-        return (-1);
-    }
-
-    fclose(fh);
-    
-    return rc;
-}
-
 int rrd_restore(
     int argc,
     const char **argv)
@@ -1550,7 +1461,8 @@ int rrd_restore(
         {0},
     };
     struct    optparse options;
-    int       opt;
+    restore_options_t opts = { 0, RRD_RESTORE_NEW };
+    int       opt, status;
     rrd_t    *rrd;
 
     rrd_clear_error();
@@ -1558,11 +1470,11 @@ int rrd_restore(
     while ((opt = optparse_long(&options, longopts, NULL)) != -1) {
         switch (opt) {
         case 'r':
-            opt_range_check = 1;
+            opts.range_check = 1;
             break;
 
         case 'f':
-            opt_force_overwrite = 1;
+            opts.output_mode = RRD_RESTORE_FORCE;
             break;
 
         case '?':
@@ -1578,19 +1490,15 @@ int rrd_restore(
         return -1;
     }
 
-    rrd = parse_file(options.argv[options.optind]);
+    rrd = parse_file(options.argv[options.optind], &opts);
 
     if (rrd == NULL)
         return (-1);
-    
-    if (write_file(options.argv[options.optind + 1], rrd) != 0) {
-        local_rrd_free(rrd);
-        return (-1);
-    }
+
+    status = rrd_write_output(options.argv[options.optind + 1], rrd,
+                              opts.output_mode);
     local_rrd_free(rrd);
-
-
-    return (0);
+    return status == 0 ? 0 : -1;
 }                       /* int rrd_restore */
 
 /* vim: set sw=2 sts=2 ts=8 et fdm=marker : */

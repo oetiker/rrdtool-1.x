@@ -58,4 +58,29 @@ report create-using-overwrite
 [ -s $FILE ]
 report overwritten-rrd-size-larger-than-0
 
-rm -f ${PREFIX}*.rrd ${PREFIX}*.xml
+rm -f ${PREFIX}*.rrd ${PREFIX}*.xml "$FILE"
+
+# The daemon relies on the library return value when rename fails.
+mkdir "$FILE" || fail $? mkdir
+$RRDTOOL create "${PREFIX}a1.rrd" --start "$ST" --step 60 \
+    DS:a:GAUGE:120:0:U RRA:AVERAGE:0.5:1:10 2>/dev/null
+rc=$?
+rmdir "$FILE" || fail $? rmdir
+[ "$rc" = 1 ]
+report "create fails when the destination is a directory"
+
+# Ordinary create replaces the directory entry and copies the referent's
+# mode. It must not write through a symlink or change the linked file.
+if [ -z "$RRDCACHED_ADDRESS$RRDCACHED_STRIPPATH$MSYSTEM" ]; then
+    work=$(mktemp -d "$BUILDDIR/create-link.XXXXXX") || exit 1
+    trap 'rm -f "$work/link.rrd" "$work/target"; rmdir "$work"' EXIT
+    echo original > "$work/target" || exit 1
+    chmod 640 "$work/target" || exit 1
+    if ln -s target "$work/link.rrd"; then
+        $RRDTOOL create "$work/link.rrd" --start "$ST" --step 60 \
+            DS:a:GAUGE:120:0:U RRA:AVERAGE:0.5:1:10 || fail $? create
+        [ ! -L "$work/link.rrd" ] && [ "$(cat "$work/target")" = original ] &&
+            perl -e 'exit !(-s $ARGV[0] && ((stat _)[2] & 0777) == 0640)' "$work/link.rrd"
+        report "create preserves the mode and replaces only the link"
+    fi
+fi

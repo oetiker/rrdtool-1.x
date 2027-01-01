@@ -929,6 +929,7 @@ static int _rrd_updatex(
     char     *arg_copy; /* for processing the argv */
     unsigned long *skip_update; /* RRAs to advance but not write */
     int      process_ret;
+    int      status = -1;
 
     /* need at least 1 arguments: data. */
     if (argc < 1) {
@@ -1007,37 +1008,22 @@ static int _rrd_updatex(
     if (rrd_test_error()) {
         goto err_free_structures;
     }
-#ifdef HAVE_LIBRADOS
-    if (rrd_file->rados)
-      write_changes_to_disk(&rrd, rrd_file, version);
-#ifndef HAVE_MMAP
-    else
+#if !defined(HAVE_MMAP) || defined(HAVE_LIBRADOS)
+    if (
+#ifdef HAVE_MMAP
+        rrd_file->rados &&
 #endif
-#endif
-#ifndef HAVE_MMAP
-    if (write_changes_to_disk(&rrd, rrd_file, version) == -1) {
+        write_changes_to_disk(&rrd, rrd_file, version) != 0)
         goto err_free_structures;
-    }
 #endif
 
     /* calling the smoothing code here guarantees at most one smoothing
      * operation per rrd_update call. Unfortunately, it is possible with bulk
      * updates, or a long-delayed update for smoothing to occur off-schedule.
      * This really isn't critical except during the burn-in cycles. */
-    if (schedule_smooth) {
-        smooth_all_rras(&rrd, rrd_file, rra_begin);
-    }
-
-/*    rrd_dontneed(rrd_file,&rrd); */
-    rrd_free(&rrd);
-    rrd_close(rrd_file);
-
-    free(pdp_new);
-    free(tmpl_idx);
-    free(pdp_temp);
-    free(skip_update);
-    free(updvals);
-    return 0;
+    if (schedule_smooth && smooth_all_rras(&rrd, rrd_file, rra_begin) != 0)
+        goto err_free_structures;
+    status = 0;
 
   err_free_structures:
     free(pdp_new);
@@ -1046,11 +1032,12 @@ static int _rrd_updatex(
     free(skip_update);
     free(updvals);
   err_close:
-    rrd_close(rrd_file);
+    if (rrd_close(rrd_file) != 0)
+        status = -1;
   err_free:
     rrd_free(&rrd);
   err_out:
-    return -1;
+    return status;
 }
 
 /*

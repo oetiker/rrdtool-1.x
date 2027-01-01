@@ -39,3 +39,24 @@ if [ $pad -ge 6 ] && [ "$(uname -s)" = Linux ]; then
 else
 	ok "skip the TMPDIR check: TMPDIR '$base' is too long to extend"
 fi
+
+# Two builds sharing one source tree must keep their Valgrind results
+# separate. Exercise the log collector without requiring Valgrind.
+(
+    work=$(mktemp -d) || exit 1
+    trap 'rm -rf "$work"' EXIT
+    mkdir "$work/src" "$work/build" || exit 1
+    cp "$(dirname "$0")/functions" "$work/src/functions" || exit 1
+    BASEDIR=$work/src
+    BUILDDIR=$work/build
+    RRDTOOL=
+    TESTS_STYLE=valgrind-logfile
+    . "$BASEDIR/functions"
+    printf '%s\n' '==123== ERROR SUMMARY: 1 errors' > "$VALGRIND_LOGFILE.123.tmp"
+    collect_valgrind_logs && exit 1
+    touch "$VALGRIND_ERR_FILE" || exit 1
+    [ -s "$BUILDDIR/functions-report-valgrind.log" ] &&
+        [ -f "$BUILDDIR/functions-report-valgrind-err.tmp" ] &&
+        [ ! -e "$VALGRIND_LOGFILE.123.tmp" ]
+)
+report "Valgrind logs and errors stay in the build directory"

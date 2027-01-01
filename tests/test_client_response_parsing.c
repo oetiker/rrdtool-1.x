@@ -108,6 +108,8 @@ static void exchange(
 {
     rrd_client_t *client;
     int       pair[2];
+    int       buffer = 65536;
+    ssize_t   sent;
     unsigned long i;
 
     memset(out, 0, sizeof(*out));
@@ -115,8 +117,16 @@ static void exchange(
     client = rrd_client_new(NULL);
     CHECK(client != NULL && socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0,
           "fake daemon setup");
-    CHECK(write(pair[1], reply, reply_len) == (ssize_t) reply_len &&
-          shutdown(pair[1], SHUT_WR) == 0, "fake daemon reply");
+    /* Nobody reads until the whole reply is written, so it has to fit into
+     * the socket buffer. The default on macOS is only 8 KB. Fail instead
+     * of waiting forever when it does not fit. */
+    CHECK(setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &buffer,
+                     sizeof(buffer)) == 0 &&
+          setsockopt(pair[0], SOL_SOCKET, SO_RCVBUF, &buffer,
+                     sizeof(buffer)) == 0, "fake daemon socket buffer");
+    sent = send(pair[1], reply, reply_len, MSG_DONTWAIT);
+    CHECK(shutdown(pair[1], SHUT_WR) == 0 && sent == (ssize_t) reply_len,
+          "fake daemon reply");
     client->sd = pair[0];
     client->sd_path = strdup("fake:42");
     if (op == OP_FETCH)     /* the text reply of a daemon without FETCHBIN */

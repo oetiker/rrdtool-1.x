@@ -32,7 +32,7 @@ function blank {
 # https://stackoverflow.com/questions/4254610/valgrind-reports-memory-possibly-lost-when-using-glib-data-types)
 # we set some env. vars to work around them:
 
-VALGRIND_ERR_FILE="${BASEDIR}/$(basename $0)-valgrind-err.tmp"
+VALGRIND_ERR_FILE="${BUILDDIR}/$(basename $0)-valgrind-err.tmp"
 if [ -e "$VALGRIND_ERR_FILE" ]; then
   rm "$VALGRIND_ERR_FILE"
 fi
@@ -448,7 +448,7 @@ if [ -z "$RRDTOOL" ] ; then
                 valgrind-logfile)
                         RRDTOOL="valgrind $TOP_BUILDDIR/src/rrdtool"
                         RRDCACHED="valgrind $TOP_BUILDDIR/src/rrdcached"
-                        VALGRIND_LOGFILE="${BASEDIR}/$(basename $0)"-valgrind.log
+                        VALGRIND_LOGFILE="${BUILDDIR}/$(basename $0)"-valgrind.log
                         rm -f -- "$VALGRIND_LOGFILE" "$VALGRIND_LOGFILE".*.tmp
                         ;;
                 *)
