@@ -401,7 +401,15 @@ char *rrd_list(int argc, const char **argv)
 		list = rrd_list_r(recursive, argv[options.optind]);
 
 		if (list == NULL) {
-			fprintf(stderr, "%s", strerror(errno));
+			if (errno == 0) {
+				/* nothing to list: an empty string, as
+				 * rrdc_list() returns it */
+				list = calloc(1, 1);
+			}
+			if (list == NULL) {
+				rrd_set_error("%s: %s", argv[options.optind],
+					      rrd_strerror(errno));
+			}
 		}
 	}
 

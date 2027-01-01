@@ -92,6 +92,18 @@ out=$($RRDTOOL list "$W/wild/n*" 2>&1)
 echo "$out" | grep -q "No such file or directory" && ! echo "$out" | grep -q notes
 report -s $? "list with a wildcard that matches only other files says so ($out)"
 
+# Errors went to stderr without a newline and the exit status was 0, and an
+# empty directory gave the "error" Success.
+out=$($RRDTOOL list "$W/missing" 2>&1)
+[ $? != 0 ] && [ "$out" = "ERROR: $W/missing: No such file or directory" ]
+report -s $? "list of a missing directory fails ($out)"
+out=$($RRDTOOL list "$W/wild/n*" 2>&1)
+[ $? != 0 ] && [ "$out" = "ERROR: $W/wild/n*: No such file or directory" ]
+report -s $? "list with a wildcard without a match fails ($out)"
+out=$($RRDTOOL list "$W/wild/dir" 2>&1)
+[ $? = 0 ] && [ -z "$out" ]
+report -s $? "list of an empty directory succeeds without output ($out)"
+
 make_sock_dir
 SOCK=unix:$RRDTEST_SOCKDIR/`basename $0`.sock
 $RRDCACHED -p "$PIDFILE" -l "$SOCK" -b "$B" -B
