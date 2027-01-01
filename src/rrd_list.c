@@ -224,10 +224,12 @@ char *rrd_list_r(int recursive, const char *dirname)
 				continue;
 			}
 
-			/* only RRD files, whatever else the pattern matches */
-			if (!has_rrd_suffix(ptr + 1) ||
-			    stat(buf.gl_pathv[i], &st) != 0 ||
-			    !S_ISREG(st.st_mode)) {
+			/* only directories and RRD files, as in the
+			 * listing of a directory */
+			if (stat(buf.gl_pathv[i], &st) != 0 ||
+			    !(S_ISDIR(st.st_mode) ||
+			      (S_ISREG(st.st_mode) &&
+			       has_rrd_suffix(ptr + 1)))) {
 				continue;
 			}
 
