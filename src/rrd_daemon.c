@@ -1990,10 +1990,16 @@ static int handle_request_dump(
 
     struct stat statbuf;
     memset(&statbuf, 0, sizeof(statbuf));
-    if (stat(filepath, &statbuf) != 0 || !S_ISREG(statbuf.st_mode)) {
+    if (stat(filepath, &statbuf) != 0) {
+        rc = send_response(sock, RESP_ERR, "%s: failed to stat: %s\n",
+                           filename, rrd_strerror(errno));
         free(filepath);
-        return send_response(sock, RESP_ERR, "%s: failed to stat: %s\n",
-                filename, rrd_strerror(errno));
+        return rc;
+    }
+    if (!S_ISREG(statbuf.st_mode)) {
+        free(filepath);
+        return send_response(sock, RESP_ERR, "Not a regular file: %s\n",
+                             filename);
     }
 
     rc = flush_file(filepath);

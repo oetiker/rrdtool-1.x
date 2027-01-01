@@ -69,4 +69,12 @@ dump "$OPEN" "$W/outside.rrd"
 grep -q "secret" "$W/out"
 report "without -B, a file outside the base directory is dumped"
 
+# this said "failed to stat: Success"
+dump "$OPEN" "$W/base"
+grep -q "^-1 Not a regular file: " "$W/out"
+report -s $? "a directory is refused with the reason ($(head -1 "$W/out"))"
+dump "$OPEN" "$W/base/missing.rrd"
+grep -q "^-1 .*: failed to stat: No such file or directory" "$W/out"
+report -s $? "a missing file is refused with the reason ($(head -1 "$W/out"))"
+
 exit $(( FAILURES > 0 ))
