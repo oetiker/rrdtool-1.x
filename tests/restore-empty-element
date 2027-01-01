@@ -50,5 +50,10 @@ refused "<ds></ds> for the second data source" \
 	's,(<cdp_prep>\s*<ds>.*?</ds>\s*)<ds>.*?</ds>,$1<ds></ds>,s' \
 	'<ds> in <cdp_prep> is empty'
 
+# the message named the two elements the wrong way round
+refused "<cdp_prep></cdp_prep>" \
+	's,<cdp_prep>.*?</cdp_prep>,<cdp_prep></cdp_prep>,s' \
+	'expected <ds> element but found </cdp_prep>'
+
 rm -f $B.rrd $B-r.rrd $B.xml $B-in.xml $B.out
 exit $(( FAILURES > 0 ))

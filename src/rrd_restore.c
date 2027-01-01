@@ -134,7 +134,7 @@ static int expect_element (
         return -1;    
     if (xmlStrcasecmp(name,(xmlChar *)exp_name) != 0){
         rrd_set_error("line %d: expected <%s> element but found <%s>",
-                      xmlTextReaderGetParserLineNumber(reader),name,exp_name);
+                      xmlTextReaderGetParserLineNumber(reader),exp_name,name);
         xmlFree(name);            
         return -1;            
     }
