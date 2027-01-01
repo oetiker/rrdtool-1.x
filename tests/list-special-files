@@ -107,6 +107,24 @@ check "LIST RECURSIVE shows only RRD files" "a.rrd
 sub/b.rrd
 sub/c.rrd.rrd" $RRDTOOL list --recursive --daemon "$SOCK" /
 
+# Every wildcard failed with "stat .../base/*/a.rrd: No such file or directory",
+# and so did a file below a directory with .rrd in its name.
+mkdir "$B/x.rrd.d" "$W/outside" && cp "$B/a.rrd" "$B/x.rrd.d/" &&
+	cp "$B/a.rrd" "$W/outside/" && ln -s "$W/outside/a.rrd" "$B/sub/escape.rrd"
+report "create files for LIST with a wildcard"
+check "LIST /* shows directories and RRD files" "a.rrd
+sub
+x.rrd.d" $RRDTOOL list --daemon "$SOCK" "/*"
+check "LIST /*.rrd shows RRD files" "a.rrd" $RRDTOOL list --daemon "$SOCK" "/*.rrd"
+check "LIST /sub/* hides a link out of the base directory" "b.rrd
+c.rrd.rrd" $RRDTOOL list --daemon "$SOCK" "/sub/*"
+check "LIST /a.rrd shows the file" "a.rrd" $RRDTOOL list --daemon "$SOCK" /a.rrd
+check "LIST of a file in a directory with .rrd in its name" "a.rrd" \
+	$RRDTOOL list --daemon "$SOCK" /x.rrd.d/a.rrd
+out=$($RRDTOOL list --daemon "$SOCK" "/s*/*.rrd" 2>&1)
+[ $? != 0 ] && echo "$out" | grep -q "only the last part of the path can contain wildcards"
+report -s $? "LIST refuses a wildcard in a directory name ($out)"
+
 test "$FAILURES" -eq 0
 report "list-special-files ($FAILURES failed checks)"
 exit $(( FAILURES > 0 ))

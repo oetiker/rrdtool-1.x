@@ -2960,6 +2960,7 @@ static int handle_request_list(
     char     *rec = NULL;
     int       recursive = 0;
     char     *list = NULL;
+    char     *listdir = NULL;
     char     *start_ptr, *end_ptr, *ptr;
     char     *fullpath = NULL;
     char     *current = NULL;
@@ -3018,6 +3019,27 @@ static int handle_request_list(
     if (status > 0)
         base = bwd;
 
+    /* The list holds names without their directory. For a wildcard or a single
+     * file this is the directory part of the path. */
+    listdir = strdup(fullpath);
+    if (listdir == NULL) {
+        status = send_response(sock, RESP_ERR, "%s\n", rrd_strerror(ENOMEM));
+        goto out_status_return;
+    }
+    ptr = strrchr(listdir, '/');
+    if (ptr != NULL && (strpbrk(filename, "*?") != NULL
+                        || (strlen(ptr) >= 4
+                            && strcmp(ptr + strlen(ptr) - 4, ".rrd") == 0))) {
+        *ptr = '\0';
+        if (strlen(listdir) > strlen(config_base_dir)
+            && strpbrk(listdir + strlen(config_base_dir), "*?") != NULL) {
+            status = send_response(sock, RESP_ERR,
+                                   "List %s: only the last part of the path can contain wildcards\n",
+                                   fullpath);
+            goto out_status_return;
+        }
+    }
+
     list = rrd_list_r(recursive, fullpath);
 
     if (list == NULL) {
@@ -3054,7 +3076,7 @@ static int handle_request_list(
             end_ptr = start_ptr + strlen(start_ptr);
         }
 
-        if ((end_ptr - start_ptr + strlen(fullpath) + 1) >= PATH_MAX) {
+        if ((end_ptr - start_ptr + strlen(listdir) + 1) >= PATH_MAX) {
             /* Name too long: skip entry */
             goto loop_next;
         }
@@ -3062,17 +3084,12 @@ static int handle_request_list(
         if (status < 0)
             goto out_status_return;
 
-        /* if a single .rrd was asked for, absolute == fullpath  */
-        ptr = strstr(fullpath, ".rrd");
-
-        if (ptr != NULL && strlen(ptr) == 4) {
-            fn = fullpath;
-        } else {
-            status = asprintf(&absolute, "%s/%s", fullpath, current);
-            if (status < 0)
-                goto out_status_return;
-            fn = absolute;
+        status = asprintf(&absolute, "%s/%s", listdir, current);
+        if (status < 0) {
+            absolute = NULL;
+            goto out_status_return;
         }
+        fn = absolute;
 
         if (!check_file_access(fn, sock)) {
             /* Cannot access: skip entry */
@@ -3106,6 +3123,7 @@ static int handle_request_list(
     status = 0;
   out_status_return:
     free(list);
+    free(listdir);
     free(fullpath);
     free(current);
     free(absolute);
