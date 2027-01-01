@@ -271,6 +271,8 @@ const char * rrd_scaled_duration (const char * token,
     default: /* trailing garbage */
         return "value has trailing garbage";
     }
+    if (ep[0] != 0 && ep[1] != 0)   /* text after the suffix */
+        return "value has trailing garbage";
     if (0 == value)
         return "value must be positive";
     if ((0 != divisor) && (0 != value)) {
