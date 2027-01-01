@@ -150,6 +150,11 @@ write_failures_LDADD = ${top_builddir}/src/librrd.la
 update_close_SOURCES = test_update_close.c
 update_close_LDFLAGS = -static
 update_close_LDADD = ${top_builddir}/src/librrd.la
+check_PROGRAMS += dump-read-error
+TESTS += dump-read-error
+dump_read_error_SOURCES = test_dump_read_error.c
+dump_read_error_LDFLAGS = -static
+dump_read_error_LDADD = ${top_builddir}/src/librrd.la
 endif
 endif
 

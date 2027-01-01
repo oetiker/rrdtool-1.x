@@ -477,16 +477,18 @@ int rrd_dump_cb_r(
         CB_PUTS("\t\t</cdp_prep>\n");
 
         CB_PUTS("\t\t<database>\n");
-        rrd_seek(rrd_file, (rra_start + (rrd.rra_ptr[i].cur_row + 1)
-                            * rrd.stat_head->ds_cnt
-                            * sizeof(rrd_value_t)), SEEK_SET);
+        if (rrd_seek(rrd_file, (rra_start + (rrd.rra_ptr[i].cur_row + 1)
+                                * rrd.stat_head->ds_cnt
+                                * sizeof(rrd_value_t)), SEEK_SET) != 0)
+            goto cleanup;   /* rrd_seek has set the error */
         /* rrd_open keeps (row_cnt - 1) * pdp_cnt * pdp_step within int64_t */
         timer = -(long long) (rrd.rra_def[i].row_cnt - 1);
         ii = rrd.rra_ptr[i].cur_row;
         for (ix = 0; ix < rrd.rra_def[i].row_cnt; ix++) {
             ii++;
             if (ii >= rrd.rra_def[i].row_cnt) {
-                rrd_seek(rrd_file, rra_start, SEEK_SET);
+                if (rrd_seek(rrd_file, rra_start, SEEK_SET) != 0)
+                    goto cleanup;
                 ii = 0; /* wrap if max row cnt is reached */
             }
             now = (rrd.live_head->last_up
@@ -499,7 +501,14 @@ int rrd_dump_cb_r(
             CB_FMTS("\t\t\t<!-- %s / %" G_GINT64_FORMAT " --> <row>",
                     xml_date(date, sizeof(date), now), (gint64) now);
             for (iii = 0; iii < rrd.stat_head->ds_cnt; iii++) {
-                rrd_read(rrd_file, &my_cdp, sizeof(rrd_value_t) * 1);
+                ssize_t   got = rrd_read(rrd_file, &my_cdp, sizeof(my_cdp));
+
+                if (got != (ssize_t) sizeof(my_cdp)) {
+                    rrd_set_error("error reading '%s': %s", filename,
+                                  got < 0 ? rrd_strerror(errno)
+                                  : "unexpected end of file");
+                    goto cleanup;
+                }
                 CB_FMTS("<v>%s</v>",
                         xml_number(number, my_cdp));
             }
@@ -515,8 +524,9 @@ int rrd_dump_cb_r(
     return rrd_close(rrd_file);
 
 err_out:
-    free(cdef);
     rrd_set_error("error writing output file: %s", rrd_strerror(errno));
+cleanup:
+    free(cdef);
     rrd_free(&rrd);
     rrd_close(rrd_file);
     return (-1);
