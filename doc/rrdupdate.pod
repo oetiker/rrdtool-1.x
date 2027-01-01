@@ -121,6 +121,18 @@ acquisition modules may impose their very own parsing of this
 parameter as long as the colon (B<:>) remains the data source value
 separator.
 
+If one command carries several updates and B<RRDtool> refuses one of them, for
+example because its time is not later than the last update, the command fails
+with an error message. The updates before the refused one stay in the B<RRD>;
+the refused one and all updates after it are not stored. Correct the refused
+update and send it again together with those after it.
+
+With B<--daemon> the same applies, but L<rrdcached> checks only the time of an
+update when it accepts it. Any other error, such as a wrong number of values,
+appears only in the log of the daemon when it writes the updates to the file,
+after B<update> has reported success. The updates that wait for the same write
+after the faulty one are then lost.
+
 =back
 
 =head1 ENVIRONMENT VARIABLES

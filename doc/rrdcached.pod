@@ -811,6 +811,18 @@ sending to rrdcached. A command line must fit into
 4096 bytes; the client library sends a longer list of values as several
 B<UPDATE> commands.
 
+The daemon refuses a value if it cannot read its timestamp or if the timestamp
+is not later than that of the last update. It then answers with an error. The
+values before the refused one stay in the cache and are written to the file;
+the refused value and all values after it on the line are dropped. Values from
+earlier B<UPDATE> commands, including those of the same split list, stay as
+well.
+
+The daemon does not check the rest of a value, such as the number of data
+sources, before it writes to the file. If the write then fails, the daemon
+only logs the error, and the faulty value and those after it in the same write
+are lost.
+
 =item B<WROTE> I<filename>
 
 This command is written to the journal after a file is successfully
