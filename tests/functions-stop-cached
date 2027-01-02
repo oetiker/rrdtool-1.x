@@ -1,0 +1,18 @@
+#!/bin/bash
+
+# stop_cached must wait until the daemon has shut down: the daemon removes
+# its pid file last, and would otherwise remove that of the next daemon.
+
+. "$(dirname "$0")/functions"
+
+exit_if_cached_running 77 "SKIP: starts its own daemons"
+require_rrdcached
+
+for run in 1 2 3; do
+	# the EXIT trap of run_cached stops the daemon as the subshell ends
+	(
+		run_cached
+		[ -s "$CACHED_PID_FILE" ]
+		report "daemon $run has its pid file"
+	) || fail $? "start and stop of daemon $run"
+done

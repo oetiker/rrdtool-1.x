@@ -299,20 +299,53 @@ HERE
         trap 'stop_cached_at_exit' EXIT
 }
 
+# Stop the daemon of run_cached and wait until it has shut down.  Return 1
+# if it could not be stopped.
 function stop_cached {
+        local RC=0
         if [ -n "$CACHED_PID_FILE" ] ; then
                 local PID=$(cat "$CACHED_PID_FILE")
-                kill $PID
-                if [ -n "$VALGRIND_LOGFILE" ] ; then
-                        # valgrind writes the daemon's report as it exits
-                        wait_for_exit "$PID" 60
-                        collect_valgrind_logs || touch "$VALGRIND_ERR_FILE"
+                if [ -z "$PID" ] ; then
+                        echo >&2 "no pid in $CACHED_PID_FILE: cannot stop rrdcached"
+                        RC=1
+                else
+                        kill "$PID"
+                        wait_for_cached_exit "$PID" "$CACHED_PID_FILE" 60 || RC=1
+                        if [ -n "$VALGRIND_LOGFILE" ] ; then
+                                # valgrind writes the daemon's report as it exits
+                                wait_for_exit "$PID" 60
+                                collect_valgrind_logs || touch "$VALGRIND_ERR_FILE"
+                        fi
                 fi
-                rm -f -- "$CACHED_PID_FILE"
                 CACHED_PID_FILE=""
                 RRDCACHED_ADDRESS=""
         fi
         remove_sock_dir
+        return $RC
+}
+
+# wait_for_cached_exit PID PIDFILE SECONDS
+# Wait until the rrdcached daemon PID has shut down.  It removes PIDFILE as
+# its last step; a daemon started before that with the same PIDFILE would
+# lose its pid file.  A container without an init process keeps the ended
+# daemon as a zombie, which kill -0 still finds, so a missing PIDFILE is
+# enough.  Return 1 if the daemon is still there after SECONDS.
+function wait_for_cached_exit {
+        local PID="$1" PIDFILE="$2" N=$(( $3 * 10 ))
+        while [ -e "$PIDFILE" ] ; do
+                if ! kill -0 "$PID" 2>/dev/null ; then
+                        # it died without removing the file
+                        rm -f -- "$PIDFILE"
+                        break
+                fi
+                if [ $N -le 0 ] ; then
+                        echo >&2 "rrdcached (pid $PID) did not stop within $3s"
+                        return 1
+                fi
+                N=$(( N - 1 ))
+                sleep 0.1
+        done
+        return 0
 }
 
 # wait_for_exit PID SECONDS
@@ -332,12 +365,12 @@ function wait_for_exit {
         return 0
 }
 
-# EXIT trap of run_cached: stop the daemon, and fail the test on valgrind
-# errors no report call has turned into a failure yet, such as those of
-# the daemon, which only show once it has stopped.
+# EXIT trap of run_cached: stop the daemon, and fail the test if it does not
+# stop or on valgrind errors no report call has turned into a failure yet,
+# such as those of the daemon, which only show once it has stopped.
 function stop_cached_at_exit {
         local RC=$?
-        stop_cached
+        stop_cached || [ "$RC" != 0 ] || RC=1
         exit_checking_valgrind $RC
 }
 
