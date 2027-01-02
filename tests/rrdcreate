@@ -2,111 +2,109 @@
 
 . $(dirname $0)/functions
 
+B=$BUILDDIR/$(basename $0)
+
+# check everything, not just up to the first failure
+CONTINUE=yes
+
+# runfailtest DESCRIPTION ERROR COMMAND...: COMMAND must fail with ERROR
 runfailtest () {
   desc="${1}"
-  shift
-  eval "${@}" > /tmp/test.out 2>/tmp/test.err
-  if [ 0 = $? ] ; then
-    echo -n "FAIL: ${desc} : "
-    cat /tmp/test.err
-  else
-    echo -n "OK: ${desc} : "
-    cat /tmp/test.err | sed -e 's@ERROR@OK@'
-  fi
+  error="${2}"
+  shift 2
+  rm -f "$B.rrd"
+  "${@}" > "$B.out" 2>&1
+  [ $? != 0 ] && grep -qF -- "$error" "$B.out" && [ ! -e "$B.rrd" ]
+  report -s $? "${desc} ($(grep -v '^+' "$B.out" | head -1))"
 }
 
-runfailtest "diagnose zero step" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose zero step" "value must be positive" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step 0 \
     DS:v:GAUGE:5:U:U \
     RRA:AVERAGE:0.5:1:100
 
-runfailtest "diagnose negative step" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose negative step" "value must be (suffixed) positive number" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step -1 \
     DS:v:GAUGE:5:U:U \
     RRA:AVERAGE:0.5:1:100
 
-runfailtest "diagnose non-text step" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose non-text step" "value must be (suffixed) positive number" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step one \
     DS:v:GAUGE:5:U:U \
     RRA:AVERAGE:0.5:1:100
 
-runfailtest "diagnose invalid step suffix" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose invalid step suffix" "value has trailing garbage" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step 2H \
     DS:v:GAUGE:5:U:U \
     RRA:AVERAGE:0.5:1:100
 
-runfailtest "diagnose misaligned RRA step" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose misaligned RRA step" "Invalid step 15s: value would truncate when scaled" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step 10s \
     DS:v:GAUGE:5:U:U \
     RRA:AVERAGE:0.5:15s:1h
 
-runfailtest "diagnose misaligned RRA rows" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose misaligned RRA rows" "Invalid row count 75s: value would truncate when scaled" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step 10s \
     DS:v:GAUGE:5:U:U \
     RRA:AVERAGE:0.5:10s:75s
 
-runfailtest "diagnose zero RRA rows" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose zero RRA rows" "Invalid row count 10s: value would truncate when scaled" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step 5s \
     DS:v:GAUGE:5:U:U \
     RRA:AVERAGE:0.5:15s:10s
 
-runfailtest "diagnose missing heartbeat separator" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose missing heartbeat separator" "missing separator" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step 5s \
     DS:v:GAUGE:5 \
     RRA:AVERAGE:0.5:15s:10s
 
-runfailtest "diagnose missing heartbeat" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose missing heartbeat" "value must be (suffixed) positive number" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step 5s \
     DS:v:GAUGE:xx:U:U \
     RRA:AVERAGE:0.5:15s:1m
 
-runfailtest "diagnose max/min error" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose max/min error" "min must be less than max in DS definition" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step 5s \
     DS:v:GAUGE:30s:5:3 \
     RRA:AVERAGE:0.5:15s:1m
 
-runfailtest "diagnose missing max" \
-  $RRDTOOL create foo.rrd \
+runfailtest "diagnose missing max" "failed to extract min:max" \
+  $RRDTOOL create "$B.rrd" \
     --start now \
     --step 5s \
     DS:v:GAUGE:30s:53 \
     RRA:AVERAGE:0.5:15s:1m
 
+# Both files get the same name: the first row of the seasonal RRAs depends on it.
 getinfo () {
-  $RRDTOOL create junk.rrd "${@}"
-  $RRDTOOL info junk.rrd | sed -e '/^rra\[.*\]\.cur_row =/d'
+  rm -f "$B.rrd"
+  $RRDTOOL create "$B.rrd" "${@}" &&
+    $RRDTOOL info "$B.rrd" | sed -e '/^rra\[.*\]\.cur_row =/d'
 }
 
 checkequiv () {
-  desc="${1}" ; shift
-  f1="${1}" ; shift
-  f2="${1}" ; shift
-  if diff -q ${f1} ${f2} ; then
-    echo "OK: ${desc}"
-  else
-    echo "FAIL ${desc}:"
-    $DIFF ${f1} ${f2}
-  fi
+  grep -q '^rra\[0\]' "${2}" && $DIFF "${2}" "${3}"
+  report "${1}"
 }
 
 # Basic step-by-one test
@@ -117,7 +115,7 @@ getinfo \
    RRA:AVERAGE:0.5:60:129600 \
    RRA:AVERAGE:0.5:3600:13392 \
    RRA:AVERAGE:0.5:86400:3660 \
-> ct.out
+> "$B-ct.out"
 getinfo \
    --start 0 --step 1s \
    DS:watts:GAUGE:5m:0:24000 \
@@ -125,8 +123,8 @@ getinfo \
    RRA:AVERAGE:0.5:1m:90d \
    RRA:AVERAGE:0.5:1h:18M \
    RRA:AVERAGE:0.5:1d:10y \
-> dur.out
-checkequiv "1-sec PDP equivalents" ct.out dur.out
+> "$B-dur.out"
+checkequiv "1-sec PDP equivalents" "$B-ct.out" "$B-dur.out"
 
 # Step-by-5 test
 getinfo \
@@ -136,7 +134,7 @@ getinfo \
    RRA:AVERAGE:0.5:12:129600 \
    RRA:AVERAGE:0.5:720:13392 \
    RRA:AVERAGE:0.5:17280:3660 \
-> ct.out
+> "$B-ct.out"
 getinfo \
    --start 0 --step 5s \
    DS:watts:GAUGE:5m:0:24000 \
@@ -144,8 +142,8 @@ getinfo \
    RRA:AVERAGE:0.5:1m:90d \
    RRA:AVERAGE:0.5:1h:18M \
    RRA:AVERAGE:0.5:1d:10y \
-> dur.out
-checkequiv "5-sec PDP equivalents" ct.out dur.out
+> "$B-dur.out"
+checkequiv "5-sec PDP equivalents" "$B-ct.out" "$B-dur.out"
 
 # HWPREDICT test
 getinfo \
@@ -153,7 +151,7 @@ getinfo \
    DS:ifOutOctets:COUNTER:1800:0:4294967295   \
    RRA:AVERAGE:0.5:1:2016                     \
    RRA:HWPREDICT:1440:0.1:0.0035:288 \
-> ct.out
+> "$B-ct.out"
 getinfo \
    --start 0 --step 5m \
    DS:ifOutOctets:COUNTER:30m:0:4294967295 \
@@ -163,8 +161,8 @@ getinfo \
    RRA:DEVSEASONAL:1d:0.1:2 \
    RRA:DEVPREDICT:5d:5 \
    RRA:FAILURES:1d:7:9:5 \
-> dur.out
-checkequiv "HWPREDICT equivalents" ct.out dur.out
+> "$B-dur.out"
+checkequiv "HWPREDICT equivalents" "$B-ct.out" "$B-dur.out"
 
 # FETCH test
 getinfo \
@@ -176,7 +174,7 @@ getinfo \
   RRA:MAX:0.5:360:1200 \
   RRA:AVERAGE:0.5:8640:600 \
   RRA:MAX:0.5:8640:600 \
-> ct.out
+> "$B-ct.out"
 getinfo \
   --start 0 --step 10s \
   DS:ds0:GAUGE:5m:0:U \
@@ -186,7 +184,8 @@ getinfo \
   RRA:MAX:0.5:1h:50d \
   RRA:AVERAGE:0.5:1d:600d \
   RRA:MAX:0.5:1d:600d \
-> dur.out
-checkequiv "FETCH equivalents" ct.out dur.out
+> "$B-dur.out"
+checkequiv "FETCH equivalents" "$B-ct.out" "$B-dur.out"
 
-rm -f ct.out dur.out
+rm -f "$B.rrd" "$B.out" "$B-ct.out" "$B-dur.out"
+exit $(( FAILURES > 0 ))
